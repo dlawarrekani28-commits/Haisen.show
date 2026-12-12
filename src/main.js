@@ -1,5 +1,6 @@
 import { STORE_INFO, CATEGORIES, ITEMS, ITEM_MAP, LOOKS, CATALOG } from './catalog.js';
 import { CustomizeModal } from './customizer/CustomizeModal.ts';
+import { CinematicIntro } from './intro/CinematicIntro.ts';
 
 const STORAGE_KEY = 'haisen-styling-bag-v1';
 const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -1003,6 +1004,12 @@ class RunwaySection extends HTMLElement {
     this.hx = 0;
     this.hy = 34;
 
+    this.introDeferred =
+      !this.reduced &&
+      (document.documentElement.classList.contains('intro-pending') ||
+        document.documentElement.classList.contains('intro-active'));
+    this.introFailsafeTimer = 0;
+
     this.setupClones();
     this.setupBodies();
     this.decodeImages();
@@ -1015,10 +1022,12 @@ class RunwaySection extends HTMLElement {
     this.setStill(false);
     this.renderAll();
     this.initReveal();
-    this.kick();
 
-    if (this.dataset.autoplay === 'true' && !this.reduced) {
-      this.play(true);
+    if (!this.introDeferred) {
+      this.kick();
+      if (this.dataset.autoplay === 'true' && !this.reduced) {
+        this.play(true);
+      }
     }
   }
 
@@ -1586,6 +1595,13 @@ class RunwaySection extends HTMLElement {
       this.classList.add('is-revealed');
       return;
     }
+    if (this.introDeferred) {
+      clearTimeout(this.introFailsafeTimer);
+      this.introFailsafeTimer = window.setTimeout(() => {
+        this.enterShowroom();
+      }, 5200);
+      return;
+    }
     this.revealObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -1603,6 +1619,46 @@ class RunwaySection extends HTMLElement {
       { threshold: 0, rootMargin: '0px 0px -10% 0px' }
     );
     this.revealObserver.observe(this);
+  }
+
+  prepareForIntro() {
+    clearTimeout(this.introFailsafeTimer);
+    if (this.revealObserver) {
+      this.revealObserver.disconnect();
+    }
+    this.play(false);
+    this.introDeferred = true;
+    this.classList.remove('is-revealed');
+    if (!this.reduced) {
+      this.cur = this.target - this.startOffset;
+      this.vel = 0;
+      this.renderAll();
+    }
+    this.introFailsafeTimer = window.setTimeout(() => {
+      this.enterShowroom();
+    }, 5200);
+  }
+
+  enterShowroom() {
+    clearTimeout(this.introFailsafeTimer);
+    if (!this.introDeferred) return;
+    this.introDeferred = false;
+
+    if (!this.reduced) {
+      this.cur = this.target - this.startOffset;
+      this.vel = 0;
+      this.renderAll();
+    }
+
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        this.classList.add('is-revealed');
+        this.kick();
+        if (this.dataset.autoplay === 'true' && !this.reduced) {
+          this.play(true);
+        }
+      });
+    });
   }
 
   getRingRank(a) {
@@ -2957,3 +3013,24 @@ class CatalogExplorer {
 }
 
 new CatalogExplorer();
+
+const runwayEl = document.querySelector('runway-section');
+const cinemaIntro = new CinematicIntro({
+  onBeforeShowroom: () => {
+    if (productModal.dialog?.open) productModal.dialog.close();
+    if (bag.dialog?.open) bag.dialog.close();
+    customizeModal.close();
+    runwayEl?.prepareForIntro?.();
+  },
+  onShowroomReveal: () => {
+    runwayEl?.enterShowroom?.();
+  }
+});
+
+if (cinemaIntro.shouldAutoPlay()) {
+  cinemaIntro.start(false);
+} else {
+  document.documentElement.classList.remove('intro-pending', 'intro-active');
+  const introOverlay = document.getElementById('cinema-intro');
+  if (introOverlay) introOverlay.hidden = true;
+}
