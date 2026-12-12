@@ -1,3 +1,10 @@
+import {
+  getLang,
+  getLocalizedColorName,
+  getLocalizedLook,
+  getLocalizedProduct,
+  getLocalizedSizeLabel
+} from '../i18n/index.ts';
 import { getLiveItemMap, getLiveLooks, getLiveRenderAssets } from '../store/tenantStore.ts';
 import type { CustomizerSlot, OutfitState, WornItemSelection } from './catalogAssets';
 
@@ -69,14 +76,25 @@ export function getQuickTryJacketForModel(modelIndex: number): OnModelPhotoEntry
 }
 
 export function resolveStageVisual(modelIndex: number, outfit: OutfitState): ResolvedStageVisual {
+  const lang = getLang();
   const looks = getLiveLooks();
   const itemMap = getLiveItemMap();
   const baseLook = looks[modelIndex] || looks[0];
+  const locLook = baseLook ? getLocalizedLook(baseLook, lang) : null;
+  const codeNum = `0${modelIndex + 1}`;
 
   let primaryPhotoUrl = baseLook?.model1080 || baseLook?.model640 || '';
-  let activeLabel = baseLook
-    ? `Model 0${modelIndex + 1} · ${baseLook.name} — Original Runway Look`
-    : `Model 0${modelIndex + 1}`;
+  let activeLabel = baseLook && locLook
+    ? lang === 'ar'
+      ? `العارض ${codeNum} · ${locLook.name} — الإطلالة الأصلية للعرض`
+      : lang === 'ku'
+        ? `مۆدێلی ${codeNum} · ${locLook.name} — ستایلی بنەڕەتی نمایش`
+        : `Model ${codeNum} · ${locLook.name} — Original Runway Look`
+    : lang === 'ar'
+      ? `العارض ${codeNum}`
+      : lang === 'ku'
+        ? `مۆدێلی ${codeNum}`
+        : `Model ${codeNum}`;
   let matchedEntry: OnModelPhotoEntry | null = null;
   let visibleIds = new Set<string>(baseLook ? baseLook.pins.map((p) => p.productId) : []);
 
@@ -101,7 +119,15 @@ export function resolveStageVisual(modelIndex: number, outfit: OutfitState): Res
     if (match) {
       matchedEntry = match;
       primaryPhotoUrl = match.modelImageUrl;
-      activeLabel = match.caption;
+      const prod = itemMap.get(sel.productId);
+      const prodName = prod ? getLocalizedProduct(prod, lang).name : match.caption;
+      const colName = getLocalizedColorName(sel.color, lang);
+      activeLabel =
+        lang === 'ar'
+          ? `العارض ${codeNum} يرتدي ${prodName} (${colName})`
+          : lang === 'ku'
+            ? `مۆدێلی ${codeNum} لەبەری کردووە: ${prodName} (${colName})`
+            : match.caption;
       visibleIds = new Set(match.visibleProductIds);
       break;
     }
@@ -126,19 +152,36 @@ export function resolveStageVisual(modelIndex: number, outfit: OutfitState): Res
       const colorObj =
         item.colors.find((c) => c.name === sel.color) || item.colors[0];
       const availableColorEntry = getModelPhotoEntry(modelIndex, sel.productId);
-      const reason = !isVisibleInPhoto
-        ? `On-model look photo not yet uploaded for this piece on Model 0${modelIndex + 1}. Showing studio product reference.`
-        : availableColorEntry
-        ? `On-model photo currently photographed in ${availableColorEntry.colorName}. Showing ${sel.color} product reference.`
-        : `On-model look photo currently photographed in ${defaultColorName}. Showing ${sel.color} product reference.`;
+      const shownColor = getLocalizedColorName(sel.color, lang);
+      const photoColor = getLocalizedColorName(
+        availableColorEntry ? availableColorEntry.colorName : defaultColorName,
+        lang
+      );
+
+      let reason: string;
+      if (!isVisibleInPhoto) {
+        reason =
+          lang === 'ar'
+            ? `صورة الإطلالة على العارض ${codeNum} غير مرفوعة بعد. يتم عرض صورة الاستوديو المرجعية للقطعة.`
+            : lang === 'ku'
+              ? `وێنەی سەر مۆدێل بۆ مۆدێلی ${codeNum} هێشتا دانەنراوە. وێنەی ستۆدیۆی پارچەکە نیشان دەدرێت.`
+              : `On-model look photo not yet uploaded for this piece on Model ${codeNum}. Showing studio product reference.`;
+      } else {
+        reason =
+          lang === 'ar'
+            ? `الصورة على العارض مصوّرة حالياً بلون ${photoColor}. يتم عرض مرجع لون ${shownColor}.`
+            : lang === 'ku'
+              ? `وێنەی سەر مۆدێل لە ئێستادا بە ڕەنگی ${photoColor}ـە. وێنەی سەرچاوەی ${shownColor} نیشان دەدرێت.`
+              : `On-model look photo currently photographed in ${photoColor}. Showing ${shownColor} product reference.`;
+      }
 
       pendingPieces.push({
         slot,
         productId: item.id,
-        name: item.name,
-        color: sel.color,
+        name: getLocalizedProduct(item, lang).name,
+        color: shownColor,
         colorHex: colorObj?.hex || '#444444',
-        size: sel.size,
+        size: getLocalizedSizeLabel(sel.size, lang),
         imageUrl: getGarmentFlatImage(item.id, item.image),
         reason
       });

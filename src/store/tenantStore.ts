@@ -1,4 +1,5 @@
 import { CATEGORIES, ITEMS, LOOKS, STORE_INFO } from '../catalog.js';
+import { FLAGSHIP_STORE_TEXT, PRODUCT_TRANSLATIONS } from '../i18n/catalogTranslations.ts';
 
 export interface LiveVariant {
   id: number;
@@ -20,12 +21,16 @@ export interface LiveProduct {
   id: string;
   sku: string;
   name: string;
+  nameAr?: string;
+  nameKu?: string;
   category: string;
   subCategory: string;
   type: string;
   price: number;
   badge: string;
   description: string;
+  descriptionAr?: string;
+  descriptionKu?: string;
   image: string;
   images?: LiveProductImage[];
   sizes: string[];
@@ -64,14 +69,25 @@ export interface LiveStoreInfo {
   brand: string;
   name: string;
   arabicName: string;
+  kurdishName?: string;
   heroTitle: string;
+  heroTitleAr?: string;
+  heroTitleKu?: string;
   heroSubtitle: string;
+  heroSubtitleAr?: string;
+  heroSubtitleKu?: string;
   location: string;
+  locationAr?: string;
+  locationKu?: string;
   phones: string[];
   whatsappNumber: string;
   delivery: string;
+  deliveryNoteAr?: string;
+  deliveryNoteKu?: string;
   booking?: string;
   offerings: string;
+  taglineAr?: string;
+  taglineKu?: string;
   currency: string;
 }
 
@@ -92,8 +108,13 @@ export interface PublicStoreSummary {
   slug: string;
   name: string;
   arabicName: string;
+  kurdishName?: string;
   tagline: string;
+  taglineAr?: string;
+  taglineKu?: string;
   location: string;
+  locationAr?: string;
+  locationKu?: string;
   isFlagship: boolean;
 }
 
@@ -101,15 +122,26 @@ const DEFAULT_STORE_INFO: LiveStoreInfo = {
   slug: 'haisen',
   brand: STORE_INFO.brand,
   name: 'HAISEN',
-  arabicName: 'هايسن',
+  arabicName: FLAGSHIP_STORE_TEXT.arabicName,
+  kurdishName: FLAGSHIP_STORE_TEXT.kurdishName,
   heroTitle: 'Try the Look.',
+  heroTitleAr: FLAGSHIP_STORE_TEXT.heroTitle.ar,
+  heroTitleKu: FLAGSHIP_STORE_TEXT.heroTitle.ku,
   heroSubtitle:
     'HAISEN | هايسن (Haisen للملابس الرجالية) — Men’s casual & winter wear in Al-Mansour, Al-Mutahhid Center (مجمع المتحد سنتر), next to Maxi Mall, Baghdad. Delivery across all governorates of Iraq, including Duhok.',
+  heroSubtitleAr: FLAGSHIP_STORE_TEXT.heroSubtitle.ar,
+  heroSubtitleKu: FLAGSHIP_STORE_TEXT.heroSubtitle.ku,
   location: STORE_INFO.location,
+  locationAr: FLAGSHIP_STORE_TEXT.location.ar,
+  locationKu: FLAGSHIP_STORE_TEXT.location.ku,
   phones: [...STORE_INFO.phones],
   whatsappNumber: '9647732517586',
   delivery: STORE_INFO.delivery,
+  deliveryNoteAr: FLAGSHIP_STORE_TEXT.deliveryNote.ar,
+  deliveryNoteKu: FLAGSHIP_STORE_TEXT.deliveryNote.ku,
   offerings: STORE_INFO.offerings,
+  taglineAr: FLAGSHIP_STORE_TEXT.tagline.ar,
+  taglineKu: FLAGSHIP_STORE_TEXT.tagline.ku,
   currency: 'USD'
 };
 
@@ -135,17 +167,23 @@ const DEFAULT_RENDER_ASSETS: LiveRenderAsset[] = [
 
 function wrapDefaultItems(): LiveProduct[] {
   return (ITEMS as unknown as Array<Record<string, unknown>>).map((it) => {
+    const id = String(it['id']);
+    const tr = PRODUCT_TRANSLATIONS[id];
     const vars = Array.isArray(it['variants']) ? it['variants'] : [];
     return {
-      id: String(it['id']),
+      id,
       sku: String(it['sku']),
       name: String(it['name']),
+      nameAr: tr?.nameAr || '',
+      nameKu: tr?.nameKu || '',
       category: String(it['category']),
       subCategory: String(it['subCategory'] || ''),
       type: String(it['type'] || 'HAISEN | هايسن'),
       price: Number(it['price']),
       badge: String(it['badge'] || ''),
       description: String(it['description'] || ''),
+      descriptionAr: tr?.descriptionAr || '',
+      descriptionKu: tr?.descriptionKu || '',
       image: String(it['image'] || ''),
       sizes: Array.isArray(it['sizes']) ? (it['sizes'] as string[]) : ['One Size'],
       colors: Array.isArray(it['colors'])

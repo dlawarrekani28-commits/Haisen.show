@@ -6436,4 +6436,361 @@ html.intro-active .ci-overlay {
   }
 }
 
+/* ============================================================
+   MULTILINGUAL (ARABIC / KURDISH) TYPOGRAPHY & LANGUAGE SWITCHER
+   ============================================================ */
+html[lang="ar"],
+html[lang="ar"] body,
+html[lang="ku"],
+html[lang="ku"] body {
+  font-family: 'IBM Plex Sans Arabic', 'Noto Sans Arabic', Inter, Helvetica, Arial, sans-serif;
+  --font-body--family: 'IBM Plex Sans Arabic', 'Noto Sans Arabic', Inter, Helvetica, Arial, sans-serif;
+  --font-heading--family: 'IBM Plex Sans Arabic', 'Noto Sans Arabic', Inter, Helvetica, Arial, sans-serif;
+}
+
+/* Protect Arabic & Sorani Kurdish connected glyphs from letter-spacing distortion */
+[dir="rtl"] .ci-eyebrow,
+[dir="rtl"] .ci-tagline,
+[dir="rtl"] .ci-skip,
+[dir="rtl"] .rw__title,
+[dir="rtl"] .rw__sub,
+[dir="rtl"] .rw__label,
+[dir="rtl"] .rw__panel-title,
+[dir="rtl"] .rw__mhead-sub,
+[dir="rtl"] .rw__mhead-title,
+[dir="rtl"] .rw__type,
+[dir="rtl"] .rw__item-title,
+[dir="rtl"] .rw__opt-name,
+[dir="rtl"] .rw__cta,
+[dir="rtl"] .rw__customize-btn,
+[dir="rtl"] .rw__lb-kicker,
+[dir="rtl"] .rw__lb-hint,
+[dir="rtl"] .rw__lb-more,
+[dir="rtl"] .rw__more-btn,
+[dir="rtl"] .cat-kicker,
+[dir="rtl"] .cat-title,
+[dir="rtl"] .cat-badge,
+[dir="rtl"] .cat-sub-row,
+[dir="rtl"] .cat-btn-pri,
+[dir="rtl"] .cat-btn-sec,
+[dir="rtl"] .pd-meta,
+[dir="rtl"] .pd-add-btn,
+[dir="rtl"] .bag-conf-kicker,
+[dir="rtl"] .bag-checkout-title,
+[dir="rtl"] .bag-submit-btn,
+[dir="rtl"] .bag-whatsapp-btn,
+[dir="rtl"] .rw__name,
+[dir="rtl"] .rw__cta-add,
+[dir="rtl"] .rw__cta-m,
+[dir="rtl"] .rw__cta-done,
+[dir="rtl"] .rw__tick-name,
+[dir="rtl"] .cz-kicker,
+[dir="rtl"] .cz-head-btn,
+[dir="rtl"] .cz-tab,
+[dir="rtl"] .cz-slot-name,
+[dir="rtl"] .cz-add-btn,
+[dir="rtl"] .cz-badge,
+[dir="rtl"] .pr-kicker,
+[dir="rtl"] .pr-btn,
+[dir="rtl"] .pr-nav-btn,
+[dir="rtl"] .pr-field > span,
+[dir="rtl"] .pr-meta,
+[dir="rtl"] .pr-status,
+[dir="rtl"] .pr-kpi > span,
+[dir="rtl"] .pr-eyebrow,
+[dir="rtl"] .pr-btn-pri,
+[dir="rtl"] .pr-btn-sec,
+[dir="rtl"] .pr-btn-danger,
+[dir="rtl"] .pr-kpi-label,
+[dir="rtl"] .pr-badge,
+[dir="rtl"] .pr-pill,
+[dir="rtl"] .pr-table th {
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+}
+
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #d7d4ce;
+  background: #ffffff;
+  flex: 0 0 auto;
+  direction: ltr;
+}
+
+.lang-switch__btn {
+  border: 0;
+  border-right: 1px solid #e4e1db;
+  background: transparent;
+  color: #4b4742;
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.lang-switch__btn:last-child {
+  border-right: 0;
+}
+
+.lang-switch__btn:hover {
+  background: #f5f3ef;
+  color: #151413;
+}
+
+.lang-switch__btn.is-active {
+  background: #151413;
+  color: #ffffff;
+}
+
+.lang-switch--portal .lang-switch__btn {
+  min-height: 34px;
+  padding: 0 11px;
+}
+
+.pr-auth-lang-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 749px) {
+  .site-header {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 60px;
+    padding: 8px 14px;
+    gap: 8px 10px;
+  }
+  .site-header .brand {
+    order: 1;
+  }
+  .site-header .lang-switch {
+    order: 2;
+    margin-left: auto;
+  }
+  [dir="rtl"] .site-header .lang-switch {
+    margin-left: 0;
+    margin-right: auto;
+  }
+  .site-header #open-bag {
+    order: 3;
+    min-width: 38px;
+    min-height: 38px;
+  }
+  .site-header nav {
+    order: 4;
+    flex: 1 0 100%;
+    border-top: 1px solid #f0eeea;
+    padding: 2px 0;
+    gap: 14px;
+  }
+  .site-header nav a,
+  .site-header nav .nav-action-link {
+    padding: 8px 0;
+  }
+  .lang-switch__btn {
+    min-height: 26px;
+    padding: 0 7px;
+    font-size: 10px;
+  }
+}
+
+/* ============================================================
+   RTL LAYOUT MIRRORING ([dir="rtl"])
+   ============================================================ */
+[dir="rtl"] .site-header .brand {
+  margin-right: 0;
+  margin-left: auto;
+}
+
+[dir="rtl"] .site-header nav {
+  font-family: 'IBM Plex Sans Arabic', 'Noto Sans Arabic', Inter, Helvetica, Arial, sans-serif;
+}
+
+/* Keep interactive 3D runway ring physics & pin pixel geometry LTR */
+[dir="rtl"] .rw__stage,
+[dir="rtl"] .rw__lb-stage {
+  direction: ltr;
+}
+
+[dir="rtl"] .rw__panel.has-rule {
+  border-left: 0;
+  border-right: 1px solid var(--rw-line);
+}
+
+[dir="rtl"] .rw__icon svg,
+[dir="rtl"] .rw__cta svg,
+[dir="rtl"] .ci-skip svg {
+  transform: scaleX(-1);
+}
+
+[dir="rtl"] .rw__item,
+[dir="rtl"] .rw__lb-card,
+[dir="rtl"] .rw__mhead,
+[dir="rtl"] .rw__panel-head,
+[dir="rtl"] .rw__head {
+  text-align: start;
+}
+
+[dir="rtl"] .rw__mhead-note {
+  text-align: end;
+}
+
+[dir="rtl"] .rw__tag {
+  left: auto;
+  right: calc(var(--rw-tag-left) + 8px);
+}
+
+[dir="rtl"] .rw__add {
+  margin-left: 0;
+  margin-right: 10px;
+}
+
+[dir="rtl"] .rw__pin-tip {
+  direction: rtl;
+  text-align: start;
+}
+
+@media (max-width: 749px) {
+  [dir="rtl"] .rw__item {
+    margin-right: 0;
+    margin-left: 14px;
+    padding: 6px 0 6px 14px;
+    border-right: 0;
+    border-left: 1px solid var(--rw-line);
+  }
+  [dir="rtl"] .rw__item:last-child {
+    margin-left: 0;
+    border-left: 0;
+  }
+  [dir="rtl"] .rw__tag {
+    left: auto;
+    right: 6px;
+  }
+}
+
+/* Catalog Explorer RTL */
+[dir="rtl"] .cat-search-ico {
+  left: auto;
+  right: 12px;
+}
+
+[dir="rtl"] .cat-search {
+  padding: 0 36px 0 12px;
+}
+
+[dir="rtl"] .cat-badge {
+  left: auto;
+  right: 10px;
+}
+
+[dir="rtl"] .cat-name {
+  text-align: start;
+}
+
+/* Product Quick-View RTL */
+[dir="rtl"] .pd-close {
+  right: auto;
+  left: 12px;
+}
+
+/* Customizer Studio RTL */
+[dir="rtl"] .cz-stage-wrap {
+  border-right: 0;
+  border-left: 1px solid #e4e1db;
+}
+
+[dir="rtl"] .cz-model-btn {
+  border-right: 0;
+  border-left: 1px solid #dcd8d1;
+}
+
+[dir="rtl"] .cz-model-btn:last-child {
+  border-left: 0;
+}
+
+[dir="rtl"] .cz-prod-select,
+[dir="rtl"] .cz-slot-card,
+[dir="rtl"] .cz-inspector,
+[dir="rtl"] .cz-pending-tray {
+  text-align: start;
+}
+
+/* Intro Skip Controls RTL */
+[dir="rtl"] .ci-controls {
+  right: auto;
+  left: max(28px, env(safe-area-inset-left));
+}
+
+@media (max-width: 749px) {
+  [dir="rtl"] .ci-controls {
+    left: 50%;
+    right: auto;
+  }
+}
+
+/* Portals (.pr-*) RTL */
+[dir="rtl"] .pr-nav {
+  border-right: 0;
+  border-left: 1px solid #e4e1db;
+}
+
+[dir="rtl"] .pr-nav-btn {
+  text-align: start;
+}
+
+[dir="rtl"] .pr-table th,
+[dir="rtl"] .pr-table td {
+  text-align: start;
+}
+
+[dir="rtl"] .pr-img-chip button {
+  right: auto;
+  left: 4px;
+}
+
+[dir="rtl"] .pr-order-items {
+  padding-left: 0;
+  padding-right: 18px;
+}
+
+@media (max-width: 900px) {
+  [dir="rtl"] .cz-stage-wrap {
+    border-left: 0;
+    border-right: 0;
+  }
+}
+
+@media (max-width: 749px) {
+  [dir="rtl"] .pr-nav {
+    border-left: 0;
+    border-right: 0;
+  }
+}
+
+/* Directional neutrality for numbers, SKUs, prices & phones in RTL */
+.ltr-num,
+[dir="rtl"] .rw__price,
+[dir="rtl"] .rw__total,
+[dir="rtl"] .cat-price,
+[dir="rtl"] .pd-price,
+[dir="rtl"] .bag-total,
+[dir="rtl"] .cz-total,
+[dir="rtl"] .pr-num,
+[dir="rtl"] .pr-kpi-val,
+[dir="rtl"] .pr-sku,
+[dir="rtl"] a[href^="tel:"],
+[dir="rtl"] input[type="tel"],
+[dir="rtl"] input[type="email"],
+[dir="rtl"] input[type="url"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+
 

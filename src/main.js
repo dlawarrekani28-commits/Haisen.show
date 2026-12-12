@@ -15,9 +15,24 @@ import { CustomizeModal } from './customizer/CustomizeModal.ts';
 import { CinematicIntro } from './intro/CinematicIntro.ts';
 import { OwnerPortal } from './portals/OwnerPortal.ts';
 import { PlatformPortal } from './portals/PlatformPortal.ts';
+import {
+  getLang,
+  getLocalizedCategoryLabel,
+  getLocalizedColorName,
+  getLocalizedGovernorate,
+  getLocalizedLook,
+  getLocalizedProduct,
+  getLocalizedSizeLabel,
+  getLocalizedStoreInfo,
+  IRAQ_GOVERNORATES,
+  subscribeLang,
+  t,
+  translateApiError
+} from './i18n/index.ts';
 
 const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const money = (n) => moneyFmt.format(n);
+const usdRaw = (n) => Number(n || 0).toFixed(2).replace(/\.00$/, '');
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 function escapeHtml(str) {
@@ -60,6 +75,7 @@ class StylingBag {
     this.toastTimer = 0;
     this.idempotencyKey = generateIdempotencyKey();
     this.isSubmitting = false;
+    this.lastConfirmedOrder = null;
 
     this.dialog = document.getElementById('bag-dialog');
     this.activeViewEl = document.getElementById('bag-active-view');
@@ -187,18 +203,19 @@ class StylingBag {
   }
 
   add(items) {
-    if (!this.validated) throw new Error('The product list is unavailable.');
+    if (!this.validated) throw new Error(t('bag.errEmpty'));
     if (!Array.isArray(items) || !items.length) return;
 
     for (const req of items) {
       const match = this.variantMap.get(Number(req.id));
       if (!match || !isVariantStocked(match.variant)) {
-        throw new Error('Selected size or color is sold out.');
+        throw new Error(t('cz.soldOutOutfitErr'));
       }
       const existing = this.entries.find((e) => e.id === Number(req.id));
       const nextQty = (existing ? existing.quantity : 0) + (Number(req.quantity) || 1);
       if (typeof match.variant.stockQty === 'number' && nextQty > match.variant.stockQty) {
-        throw new Error(`Only ${match.variant.stockQty} left for ${match.item.name}.`);
+        const locItem = getLocalizedProduct(match.item);
+        throw new Error(`${locItem.name} — ${t('common.left', { qty: match.variant.stockQty })}`);
       }
     }
 
@@ -224,8 +241,8 @@ class StylingBag {
     }
     this.toast(
       items.length > 1
-        ? `Added ${items.length} look pieces to styling bag`
-        : 'Piece added to styling bag'
+        ? t('runway.addedAll', { count: items.length })
+        : t('pd.addedToBag')
     );
   }
 
@@ -239,7 +256,7 @@ class StylingBag {
     const match = this.variantMap.get(id);
     const maxCap = match && typeof match.variant.stockQty === 'number' ? Math.min(20, Math.max(1, match.variant.stockQty)) : 20;
     if (qty > maxCap) {
-      this.toast(`Only ${maxCap} available in stock.`);
+      this.toast(t('common.left', { qty: maxCap }));
     }
     target.quantity = clamp(qty, 1, maxCap);
     this.idempotencyKey = generateIdempotencyKey();
@@ -306,30 +323,24 @@ class StylingBag {
     this.clearCheckoutError();
     const draft = this.readCustomerDraft();
     if (draft.fullName.length < 2 || draft.fullName.length > 100) {
-      this.showCheckoutError('Please enter your full name (at least 2 characters).', this.nameInput);
+      this.showCheckoutError(t('bag.errFullName'), this.nameInput);
       return null;
     }
     const cleanPhone = normalizePhoneClient(draft.phone);
     if (!cleanPhone) {
-      this.showCheckoutError(
-        'Please enter a valid mobile phone number (9–15 digits, e.g. 0773 251 7586).',
-        this.phoneInput
-      );
+      this.showCheckoutError(t('bag.errPhone'), this.phoneInput);
       return null;
     }
     if (!draft.governorate) {
-      this.showCheckoutError('Please select your governorate in Iraq.', this.govInput);
+      this.showCheckoutError(t('bag.errGov'), this.govInput);
       return null;
     }
     if (draft.city.length < 2 || draft.city.length > 80) {
-      this.showCheckoutError('Please enter your city or district.', this.cityInput);
+      this.showCheckoutError(t('bag.errCity'), this.cityInput);
       return null;
     }
     if (draft.address.length < 5 || draft.address.length > 240) {
-      this.showCheckoutError(
-        'Please enter your complete delivery address (neighborhood, street, nearest landmark).',
-        this.addressInput
-      );
+      this.showCheckoutError(t('bag.errAddress'), this.addressInput);
       return null;
     }
     return {
@@ -344,37 +355,45 @@ class StylingBag {
 
   buildWhatsAppUrl(customer, orderSnapshot = null) {
     const info = getLiveStoreInfo();
+    const locStore = getLocalizedStoreInfo(info);
     const waNumber = getActiveWhatsapp();
     const itemsList = orderSnapshot ? orderSnapshot.items : this.getLineSnapshot();
+    const liveMap = getLiveItemMap();
     let subtotal = 0;
     const lines = [];
-    lines.push(`${info.brand} (${info.arabicName || info.name}) — ORDER`);
+    lines.push(t('bag.waHeader', { store: locStore.displayTitle }));
     if (orderSnapshot && orderSnapshot.orderNumber) {
-      lines.push(`Order Ref: ${orderSnapshot.orderNumber}`);
+      lines.push(`${t('conf.orderNo')}: ${orderSnapshot.orderNumber}`);
     }
     lines.push('');
-    lines.push('Customer Details:');
-    lines.push(`Name: ${customer.fullName || '-'}`);
-    lines.push(`Phone: ${customer.phone || '-'}`);
-    lines.push(`Governorate: ${customer.governorate || '-'}`);
-    lines.push(`City: ${customer.city || '-'}`);
-    lines.push(`Address: ${customer.address || '-'}`);
+    lines.push(t('bag.waCustomer', { name: customer.fullName || '-' }));
+    lines.push(t('bag.waPhone', { phone: customer.phone || '-' }));
+    lines.push(
+      t('bag.waAddress', {
+        city: customer.city || '-',
+        gov: customer.governorate ? getLocalizedGovernorate(customer.governorate) : '-',
+        address: customer.address || '-'
+      })
+    );
     if (customer.notes) {
-      lines.push(`Notes: ${customer.notes}`);
+      lines.push(t('bag.waNotes', { notes: customer.notes }));
     }
     lines.push('');
-    lines.push('Ordered Pieces:');
     itemsList.forEach((it, idx) => {
       const lineTotal = it.lineTotal ?? it.unitPrice * it.quantity;
       subtotal += lineTotal;
+      const liveItem = liveMap.get(it.productId);
+      const itemName = liveItem ? getLocalizedProduct(liveItem).name : it.name;
+      const szLabel = getLocalizedSizeLabel(it.size || 'One Size');
+      const colLabel = getLocalizedColorName(it.color || 'Standard');
       lines.push(
-        `${idx + 1}. ${it.name} (${it.sku}) | Size: ${it.size || 'One Size'} | Color: ${it.color || 'Standard'} | Qty: ${it.quantity} | ${money(lineTotal)}`
+        `${idx + 1}. ${itemName} (${it.sku}) | ${szLabel} | ${colLabel} | ×${it.quantity} | ${money(lineTotal)}`
       );
     });
     const finalTotal = orderSnapshot ? orderSnapshot.totalAmount : subtotal;
     lines.push('');
-    lines.push(`Total Order Amount: ${money(finalTotal)}`);
-    lines.push(`Delivery: ${info.delivery}`);
+    lines.push(t('bag.waTotal', { total: usdRaw(finalTotal) }));
+    lines.push(locStore.deliveryNote);
     return `https://wa.me/${waNumber}?text=${encodeURIComponent(lines.join('\n'))}`;
   }
 
@@ -421,14 +440,13 @@ class StylingBag {
     if (this.checkoutWrapEl) this.checkoutWrapEl.hidden = !hasItems;
 
     if (this.summaryCountEl) {
-      this.summaryCountEl.textContent = `${totalItems} ${totalItems === 1 ? 'item' : 'items'}`;
+      this.summaryCountEl.textContent = t('common.itemsCount', { count: totalItems });
     }
 
     if (!hasItems) {
       const p = document.createElement('p');
       p.className = 'bag-note';
-      p.textContent =
-        'Your styling bag is empty. Choose a size and color on any runway look or collection item to add it.';
+      p.textContent = `${t('bag.empty')} ${t('bag.emptyHint')}`;
       this.itemsEl.appendChild(p);
       this.totalEl.textContent = '';
       this.updateWhatsAppLink();
@@ -441,6 +459,7 @@ class StylingBag {
       const match = this.variantMap.get(entry.id);
       if (!match) continue;
       const { item, variant } = match;
+      const locItem = getLocalizedProduct(item);
       const lineTotal = item.price * entry.quantity;
       subtotal += lineTotal;
 
@@ -450,7 +469,7 @@ class StylingBag {
       const imgBtn = document.createElement('button');
       imgBtn.type = 'button';
       imgBtn.className = 'bag-thumb-btn';
-      imgBtn.setAttribute('aria-label', `Inspect ${item.name}`);
+      imgBtn.setAttribute('aria-label', locItem.name);
       imgBtn.addEventListener('click', () => {
         if (this.dialog && this.dialog.open) this.dialog.close();
         if (typeof this.onProductOpen === 'function') {
@@ -460,7 +479,7 @@ class StylingBag {
 
       const img = document.createElement('img');
       img.src = item.image;
-      img.alt = item.name;
+      img.alt = locItem.name;
       img.width = 72;
       img.height = 90;
       imgBtn.appendChild(img);
@@ -473,7 +492,7 @@ class StylingBag {
       const titleBtn = document.createElement('button');
       titleBtn.type = 'button';
       titleBtn.className = 'bag-item-title';
-      titleBtn.textContent = item.name;
+      titleBtn.textContent = locItem.name;
       titleBtn.addEventListener('click', () => {
         if (this.dialog && this.dialog.open) this.dialog.close();
         if (typeof this.onProductOpen === 'function') {
@@ -485,6 +504,8 @@ class StylingBag {
 
       const size = variant.o[0] || '';
       const colorName = variant.o[1] || '';
+      const colorLoc = colorName ? getLocalizedColorName(colorName) : '';
+      const sizeLoc = size ? getLocalizedSizeLabel(size) : '';
 
       const meta = document.createElement('p');
       meta.className = 'bag-meta';
@@ -495,7 +516,7 @@ class StylingBag {
         meta.appendChild(dot);
       }
       const metaTxt = document.createElement('span');
-      metaTxt.textContent = `${colorName ? `${colorName} · ` : ''}Size ${size} · ${money(item.price)} each`;
+      metaTxt.textContent = `${colorLoc ? `${colorLoc} · ` : ''}${sizeLoc} · ${money(item.price)}`;
       meta.appendChild(metaTxt);
       info.appendChild(meta);
 
@@ -505,12 +526,12 @@ class StylingBag {
       const stepper = document.createElement('div');
       stepper.className = 'bag-qty';
       stepper.setAttribute('role', 'group');
-      stepper.setAttribute('aria-label', `Quantity for ${item.name}`);
+      stepper.setAttribute('aria-label', locItem.name);
 
       const minus = document.createElement('button');
       minus.type = 'button';
       minus.textContent = '−';
-      minus.setAttribute('aria-label', `Decrease quantity of ${item.name}`);
+      minus.setAttribute('aria-label', `${t('bag.remove')} ${locItem.name}`);
       minus.addEventListener('click', () => this.setQuantity(entry.id, entry.quantity - 1));
 
       const qtyVal = document.createElement('span');
@@ -519,14 +540,14 @@ class StylingBag {
       const plus = document.createElement('button');
       plus.type = 'button';
       plus.textContent = '+';
-      plus.setAttribute('aria-label', `Increase quantity of ${item.name}`);
+      plus.setAttribute('aria-label', `${t('common.add')} ${locItem.name}`);
       plus.addEventListener('click', () => this.setQuantity(entry.id, entry.quantity + 1));
 
       stepper.append(minus, qtyVal, plus);
       controls.appendChild(stepper);
 
       const lineEl = document.createElement('span');
-      lineEl.className = 'bag-line-price';
+      lineEl.className = 'bag-line-price ltr-num';
       lineEl.textContent = money(lineTotal);
       controls.appendChild(lineEl);
 
@@ -536,7 +557,7 @@ class StylingBag {
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'bag-remove';
-      removeBtn.setAttribute('aria-label', `Remove ${item.name}`);
+      removeBtn.setAttribute('aria-label', `${t('bag.remove')} ${locItem.name}`);
       removeBtn.textContent = '×';
       removeBtn.addEventListener('click', () => this.remove(entry.id));
       row.appendChild(removeBtn);
@@ -544,23 +565,32 @@ class StylingBag {
       this.itemsEl.appendChild(row);
     }
 
-    this.totalEl.textContent = `Total Order Amount (${totalItems} ${totalItems === 1 ? 'piece' : 'pieces'}): ${money(subtotal)}`;
+    const totalPrefix = t('bag.total', {
+      count: totalItems,
+      unit: totalItems === 1 ? t('bag.totalUnitSingle') : t('bag.totalUnitPlural')
+    });
+    this.totalEl.textContent = `${totalPrefix}: ${money(subtotal)}`;
     this.updateWhatsAppLink();
   }
 
   renderConfirmation(order) {
-    if (!this.confEl) return;
+    if (!this.confEl || !order) return;
+    this.lastConfirmedOrder = order;
     if (this.activeViewEl) this.activeViewEl.hidden = true;
     this.confEl.hidden = false;
 
+    const info = getLiveStoreInfo();
+    const locStore = getLocalizedStoreInfo(info);
+    const liveMap = getLiveItemMap();
+
     if (this.confOrderNumEl) {
-      this.confOrderNumEl.textContent = `Order #${order.orderNumber}`;
+      this.confOrderNumEl.textContent = `${t('conf.orderNo')} #${order.orderNumber}`;
     }
     if (this.confSubtitleEl) {
-      const info = getLiveStoreInfo();
-      this.confSubtitleEl.textContent = order.emailDelivered
-        ? `Placed on ${order.baghdadTime} (Baghdad time). Complete order details were sent to ${info.name}.`
-        : `Placed on ${order.baghdadTime} (Baghdad time). Your order has been recorded for ${info.name} and inventory updated.`;
+      const statusSentence = order.emailDelivered
+        ? t('conf.emailSent')
+        : t('conf.recorded', { store: locStore.name });
+      this.confSubtitleEl.textContent = `${order.baghdadTime} (${t('conf.baghdadTime')}) — ${statusSentence}`;
     }
     if (this.confCustomerEl) {
       this.confCustomerEl.innerHTML = '';
@@ -573,36 +603,42 @@ class StylingBag {
         p.appendChild(document.createTextNode(val));
         this.confCustomerEl.appendChild(p);
       };
-      addLine('Customer', order.customer.fullName);
-      addLine('Phone', order.customer.phone);
-      addLine('Delivery', `${order.customer.governorate}, ${order.customer.city}`);
-      addLine('Address', order.customer.address);
-      if (order.customer.notes) addLine('Notes', order.customer.notes);
+      addLine(t('conf.recipient'), order.customer.fullName);
+      addLine(t('conf.phone'), order.customer.phone);
+      addLine(
+        t('conf.destination'),
+        `${getLocalizedGovernorate(order.customer.governorate)}, ${order.customer.city}`
+      );
+      addLine(t('bag.address').replace(' *', ''), order.customer.address);
+      if (order.customer.notes) addLine(t('bag.notes'), order.customer.notes);
     }
     if (this.confItemsEl) {
       this.confItemsEl.innerHTML = '';
       for (const it of order.items) {
         const row = document.createElement('div');
         row.className = 'bag-conf-item';
+        const liveItem = liveMap.get(it.productId);
+        const itemName = liveItem ? getLocalizedProduct(liveItem).name : it.name;
 
         const img = document.createElement('img');
         img.src = it.image;
-        img.alt = it.name;
+        img.alt = itemName;
         img.width = 44;
         img.height = 55;
         row.appendChild(img);
 
-        const info = document.createElement('div');
-        info.className = 'bag-conf-item-info';
+        const infoEl = document.createElement('div');
+        infoEl.className = 'bag-conf-item-info';
         const nameEl = document.createElement('strong');
-        nameEl.textContent = it.name;
+        nameEl.textContent = itemName;
         const metaEl = document.createElement('span');
-        metaEl.textContent = `${it.color ? `${it.color} · ` : ''}Size ${it.size} · Qty ${it.quantity}`;
-        info.append(nameEl, metaEl);
-        row.appendChild(info);
+        const colText = it.color ? `${getLocalizedColorName(it.color)} · ` : '';
+        metaEl.textContent = `${colText}${getLocalizedSizeLabel(it.size)} · ×${it.quantity}`;
+        infoEl.append(nameEl, metaEl);
+        row.appendChild(infoEl);
 
         const priceEl = document.createElement('span');
-        priceEl.className = 'bag-conf-item-price';
+        priceEl.className = 'bag-conf-item-price ltr-num';
         priceEl.textContent = money(it.lineTotal);
         row.appendChild(priceEl);
 
@@ -610,7 +646,7 @@ class StylingBag {
       }
     }
     if (this.confTotalEl) {
-      this.confTotalEl.textContent = `Total Confirmed: ${money(order.totalAmount)} (${order.totalQuantity} pieces)`;
+      this.confTotalEl.textContent = `${t('conf.totalDue')}: ${money(order.totalAmount)} (${t('common.piecesCount', { count: order.totalQuantity })})`;
     }
     if (this.confWhatsappLink) {
       this.confWhatsappLink.href = this.buildWhatsAppUrl(order.customer, order);
@@ -630,7 +666,7 @@ class StylingBag {
     this.isSubmitting = true;
     if (this.placeOrderBtn) {
       this.placeOrderBtn.disabled = true;
-      this.placeOrderBtn.textContent = 'Placing Order...';
+      this.placeOrderBtn.textContent = t('bag.submittingOrder');
     }
     if (this.checkoutWrapEl) {
       this.checkoutWrapEl.classList.add('is-submitting');
@@ -650,30 +686,25 @@ class StylingBag {
       const data = await res.json().catch(() => null);
 
       if (!res.ok || !data || !data.ok || !data.order) {
-        const msg =
-          (data && data.error) ||
-          'We could not confirm your order right now. Please try again or use WhatsApp ordering below.';
+        const msg = translateApiError(data && data.error, data && data.code);
         this.showCheckoutError(msg);
         return;
       }
 
-      // Confirmed by server and deducted from inventory -> clear active bag cleanly & refresh stock
       this.entries = [];
       this.idempotencyKey = generateIdempotencyKey();
       this.saveStorage();
       this.updateCounts();
       this.renderConfirmation(data.order);
-      this.toast(`Order ${data.order.orderNumber} confirmed`);
+      this.toast(`#${data.order.orderNumber} — ${t('conf.title')}`);
       void loadStorefront(slug);
     } catch {
-      this.showCheckoutError(
-        'Network error while reaching the store server. Check your connection or send your order via WhatsApp below.'
-      );
+      this.showCheckoutError(t('portal.requestFailed', { status: 'Network' }));
     } finally {
       this.isSubmitting = false;
       if (this.placeOrderBtn) {
         this.placeOrderBtn.disabled = false;
-        this.placeOrderBtn.textContent = 'Place Order';
+        this.placeOrderBtn.textContent = t('bag.submitOrder');
       }
       if (this.checkoutWrapEl) {
         this.checkoutWrapEl.classList.remove('is-submitting');
@@ -692,7 +723,7 @@ class StylingBag {
     if (this.clearBtn) {
       this.clearBtn.addEventListener('click', () => {
         this.clear();
-        this.toast('Styling bag cleared');
+        this.toast(t('bag.empty'));
       });
     }
     document.addEventListener('click', (e) => {
@@ -842,10 +873,27 @@ class ProductModal {
           bag.add([{ id: match.id, quantity: this.quantity }]);
           this.dialog.close();
         } catch (err) {
-          bag.toast(err && err.message ? err.message : 'Unable to add item.');
+          bag.toast(err && err.message ? err.message : t('pd.unavailableVariant'));
         }
       });
     }
+  }
+
+  refreshIfOpen() {
+    if (!this.dialog || !this.dialog.open || !this.currentItem) return;
+    const latest = getLiveItemMap().get(this.currentItem.id) || this.currentItem;
+    this.currentItem = latest;
+    const loc = getLocalizedProduct(latest);
+    if (this.imgEl) {
+      this.imgEl.alt = loc.name;
+    }
+    if (this.metaEl) {
+      this.metaEl.textContent = `${latest.sku} · ${loc.subCategory || t('pd.categoryFallback')}`;
+    }
+    if (this.titleEl) this.titleEl.textContent = loc.name;
+    if (this.priceEl) this.priceEl.textContent = money(latest.price);
+    if (this.descEl) this.descEl.textContent = loc.description;
+    this.renderOptions();
   }
 
   open(productId, preset = {}) {
@@ -864,16 +912,17 @@ class ProductModal {
         : firstAvail?.o[0] || item.sizes[0] || '';
     this.quantity = 1;
 
+    const loc = getLocalizedProduct(item);
     if (this.imgEl) {
       this.imgEl.src = item.image;
-      this.imgEl.alt = item.name;
+      this.imgEl.alt = loc.name;
     }
     if (this.metaEl) {
-      this.metaEl.textContent = `${item.sku} · ${item.subCategory}`;
+      this.metaEl.textContent = `${item.sku} · ${loc.subCategory || t('pd.categoryFallback')}`;
     }
-    if (this.titleEl) this.titleEl.textContent = item.name;
+    if (this.titleEl) this.titleEl.textContent = loc.name;
     if (this.priceEl) this.priceEl.textContent = money(item.price);
-    if (this.descEl) this.descEl.textContent = item.description;
+    if (this.descEl) this.descEl.textContent = loc.description;
     if (this.qtyValEl) this.qtyValEl.textContent = '1';
 
     this.renderOptions();
@@ -884,12 +933,13 @@ class ProductModal {
     const item = this.currentItem;
     if (!item) return;
 
-    if (this.colorNameEl) this.colorNameEl.textContent = this.selectedColor;
-    if (this.sizeNameEl) this.sizeNameEl.textContent = this.selectedSize;
+    if (this.colorNameEl) this.colorNameEl.textContent = getLocalizedColorName(this.selectedColor);
+    if (this.sizeNameEl) this.sizeNameEl.textContent = getLocalizedSizeLabel(this.selectedSize);
 
     if (this.colorsEl) {
       this.colorsEl.innerHTML = '';
       for (const color of item.colors) {
+        const locColor = getLocalizedColorName(color.name);
         const label = document.createElement('label');
         label.className = 'rw__swatch';
 
@@ -906,11 +956,11 @@ class ProductModal {
         const chip = document.createElement('span');
         chip.className = 'rw__swatch-chip';
         chip.style.setProperty('--sw', color.hex);
-        chip.setAttribute('title', color.name);
+        chip.setAttribute('title', locColor);
 
         const sr = document.createElement('span');
         sr.className = 'rw__swatch-label';
-        sr.textContent = color.name;
+        sr.textContent = locColor;
 
         label.append(input, chip, sr);
         this.colorsEl.appendChild(label);
@@ -920,6 +970,7 @@ class ProductModal {
     if (this.sizesEl) {
       this.sizesEl.innerHTML = '';
       for (const size of item.sizes) {
+        const locSize = getLocalizedSizeLabel(size);
         const label = document.createElement('label');
         label.className = 'rw__pill';
 
@@ -935,7 +986,7 @@ class ProductModal {
 
         const span = document.createElement('span');
         span.className = 'rw__pill-label';
-        span.textContent = size;
+        span.textContent = locSize;
 
         label.append(input, span);
         this.sizesEl.appendChild(label);
@@ -948,8 +999,8 @@ class ProductModal {
   syncAvailability() {
     const item = this.currentItem;
     if (!item) return;
-    if (this.colorNameEl) this.colorNameEl.textContent = this.selectedColor;
-    if (this.sizeNameEl) this.sizeNameEl.textContent = this.selectedSize;
+    if (this.colorNameEl) this.colorNameEl.textContent = getLocalizedColorName(this.selectedColor);
+    if (this.sizeNameEl) this.sizeNameEl.textContent = getLocalizedSizeLabel(this.selectedSize);
 
     if (this.sizesEl) {
       this.sizesEl.querySelectorAll('.rw__pill').forEach((pill) => {
@@ -983,11 +1034,11 @@ class ProductModal {
     if (this.addBtn) {
       this.addBtn.disabled = !match;
       if (!match) {
-        this.addBtn.textContent = 'Sold Out';
+        this.addBtn.textContent = t('common.soldOut');
       } else if (typeof match.stockQty === 'number' && match.stockQty <= 3) {
-        this.addBtn.textContent = `Add (${match.stockQty} left) — ${money(item.price)}`;
+        this.addBtn.textContent = `${t('common.add')} (${t('common.left', { qty: match.stockQty })}) — ${money(item.price)}`;
       } else {
-        this.addBtn.textContent = `Add to bag — ${money(item.price)}`;
+        this.addBtn.textContent = t('pd.addToBag', { price: usdRaw(item.price) });
       }
     }
   }
@@ -1103,17 +1154,19 @@ class RunwaySection extends HTMLElement {
       }
     }
 
-    this.lastLooksSig = getLiveLooks()
+    this.lastLooksSig = `${getLang()}::` + getLiveLooks()
       .map((l) => `${l.index}:${l.model640}:${l.name}`)
       .join('|');
-    this.unsubStore = subscribeTenantStore(() => this.syncFromLiveStore());
+    this.unsubStore = subscribeTenantStore(() => this.syncFromLiveStore(false));
+    this.unsubLang = subscribeLang(() => this.syncFromLiveStore(true));
   }
 
-  syncFromLiveStore() {
+  syncFromLiveStore(preserveActive = false) {
     const liveLooks = getLiveLooks();
-    const nextSig = liveLooks
+    const nextSig = `${getLang()}::` + liveLooks
       .map((l) => `${l.index}:${l.model640}:${l.name}`)
       .join('|');
+    const keepIdx = preserveActive ? this.index : 0;
 
     if (nextSig !== this.lastLooksSig && this.actorsEl && this.heroesEl) {
       this.lastLooksSig = nextSig;
@@ -1124,67 +1177,77 @@ class RunwaySection extends HTMLElement {
         if (ticksWrap) ticksWrap.innerHTML = '';
         const mount = this.querySelector('[data-rw-panels-mount]');
         if (mount) {
-          mount.innerHTML =
-            '<div class="rw__look-panel is-in"><p class="bag-note">No runway looks published for this store yet. Browse the catalog below.</p></div>';
+          mount.innerHTML = `<div class="rw__look-panel is-in"><p class="bag-note">${escapeHtml(t('runway.noPublishedDesc'))}</p></div>`;
         }
         return;
       }
 
+      const activeIdx = Math.min(keepIdx, Math.max(0, liveLooks.length - 1));
+
       this.actorsEl.innerHTML = liveLooks
-        .map(
-          (lk, idx) => `
+        .map((lk, idx) => {
+          const locLk = getLocalizedLook(lk);
+          const lbl = `${t('runway.counter', { n: idx + 1, total: liveLooks.length })}: ${locLk.name}`;
+          return `
           <div class="rw__model" data-rw-model data-index="${idx}" aria-hidden="true">
             <span class="rw__shadow" aria-hidden="true"></span>
             <div class="rw__figure" style="--rw-ar:0.5625">
               <div class="rw__art">
-                <img src="${escapeHtml(lk.model640)}" srcset="${escapeHtml(lk.model640)} 640w, ${escapeHtml(lk.model1080 || lk.model640)} 1080w" sizes="(min-width: 1800px) 540px, (min-width: 750px) 420px, 280px" loading="eager" decoding="async" width="1100" height="1956" draggable="false" data-model-image alt="${escapeHtml(lk.name)}">
-                <button type="button" class="rw__hit" data-rw-go="${idx}" aria-label="Look ${idx + 1}: ${escapeHtml(lk.name)}" tabindex="-1"></button>
+                <img src="${escapeHtml(lk.model640)}" srcset="${escapeHtml(lk.model640)} 640w, ${escapeHtml(lk.model1080 || lk.model640)} 1080w" sizes="(min-width: 1800px) 540px, (min-width: 750px) 420px, 280px" loading="eager" decoding="async" width="1100" height="1956" draggable="false" data-model-image alt="${escapeHtml(locLk.name)}">
+                <button type="button" class="rw__hit" data-rw-go="${idx}" aria-label="${escapeHtml(lbl)}" tabindex="-1"></button>
               </div>
             </div>
           </div>
-        `
-        )
+        `;
+        })
         .join('');
 
       this.heroesEl.innerHTML = liveLooks
-        .map(
-          (lk, idx) => `
-          <div class="rw__hero${idx === 0 ? ' is-on' : ''}" data-rw-hero data-index="${idx}" data-name="${escapeHtml(lk.name)}" data-label="Look ${idx + 1}: ${escapeHtml(lk.name)}" data-probe="${escapeHtml(lk.model640)}"${idx === 0 ? '' : ' aria-hidden="true"'}>
+        .map((lk, idx) => {
+          const locLk = getLocalizedLook(lk);
+          const lbl = `${t('runway.counter', { n: idx + 1, total: liveLooks.length })}: ${locLk.name}`;
+          const viewLbl = t('runway.viewLabel', { name: locLk.name });
+          return `
+          <div class="rw__hero${idx === activeIdx ? ' is-on' : ''}" data-rw-hero data-index="${idx}" data-name="${escapeHtml(locLk.name)}" data-label="${escapeHtml(lbl)}" data-probe="${escapeHtml(lk.model640)}"${idx === activeIdx ? '' : ' aria-hidden="true"'}>
             <div class="rw__morph">
               <span class="rw__shadow" aria-hidden="true"></span>
               <div class="rw__figure" style="--rw-ar:0.5625">
                 <div class="rw__art">
-                  <img src="${escapeHtml(lk.model640)}" srcset="${escapeHtml(lk.model640)} 640w, ${escapeHtml(lk.model1080 || lk.model640)} 1080w" sizes="(min-width: 1800px) 540px, (min-width: 750px) 420px, 280px" loading="eager" decoding="async" width="1100" height="1956" draggable="false" data-model-image alt="${escapeHtml(lk.name)}">
-                  <button type="button" class="rw__zoom" data-rw-zoom aria-label="View look: ${escapeHtml(lk.name)}" tabindex="${idx === 0 ? 0 : -1}"></button>
+                  <img src="${escapeHtml(lk.model640)}" srcset="${escapeHtml(lk.model640)} 640w, ${escapeHtml(lk.model1080 || lk.model640)} 1080w" sizes="(min-width: 1800px) 540px, (min-width: 750px) 420px, 280px" loading="eager" decoding="async" width="1100" height="1956" draggable="false" data-model-image alt="${escapeHtml(locLk.name)}">
+                  <button type="button" class="rw__zoom" data-rw-zoom aria-label="${escapeHtml(viewLbl)}" tabindex="${idx === activeIdx ? 0 : -1}"></button>
                   <div class="rw__pins" data-rw-pins="${idx}"></div>
                 </div>
               </div>
             </div>
           </div>
-        `
-        )
+        `;
+        })
         .join('');
 
       const ticksWrap = this.querySelector('.rw__ticks');
       if (ticksWrap) {
         ticksWrap.innerHTML = liveLooks
-          .map(
-            (lk, idx) => `
-            <button type="button" class="rw__tick" data-rw-tick="${idx}" aria-current="${idx === 0 ? 'true' : 'false'}" aria-label="Look ${idx + 1}: ${escapeHtml(lk.name)}">
+          .map((lk, idx) => {
+            const locLk = getLocalizedLook(lk);
+            const lbl = `${t('runway.counter', { n: idx + 1, total: liveLooks.length })}: ${locLk.name}`;
+            return `
+            <button type="button" class="rw__tick" data-rw-tick="${idx}" aria-current="${idx === activeIdx ? 'true' : 'false'}" aria-label="${escapeHtml(lbl)}">
               <span class="rw__tick-bar"></span>
-              <span class="rw__tick-label">${String(idx + 1).padStart(2, '0')}<span class="rw__tick-name">&nbsp;&nbsp;${escapeHtml(lk.name)}</span></span>
+              <span class="rw__tick-label">${String(idx + 1).padStart(2, '0')}<span class="rw__tick-name">&nbsp;&nbsp;${escapeHtml(locLk.name)}</span></span>
             </button>
-          `
-          )
+          `;
+          })
           .join('');
       }
 
       this.ticks = Array.from(this.querySelectorAll('[data-rw-tick]'));
       this.heroes = Array.from(this.querySelectorAll('[data-rw-hero]'));
       this.n = this.heroes.length;
-      this.target = 0;
-      this.cur = 0;
-      this.vel = 0;
+      if (!preserveActive) {
+        this.target = 0;
+        this.cur = 0;
+        this.vel = 0;
+      }
       this.setupClones();
       this.setupBodies();
       this.decodeImages();
@@ -1193,9 +1256,32 @@ class RunwaySection extends HTMLElement {
 
     this.hydrateFromCatalog();
     this.panels = Array.from(this.querySelectorAll('[data-rw-panel]'));
+    const safeIdx = Math.min(keepIdx, Math.max(0, this.n - 1));
+    this.panels.forEach((p, idx) => {
+      const active = idx === safeIdx;
+      p.hidden = !active;
+      p.classList.toggle('is-in', active);
+    });
+    const activePanel = this.panels[safeIdx];
+    const tpl = activePanel ? activePanel.querySelector('[data-rw-pieces-text]') : null;
+    if (this.piecesEl && tpl) {
+      this.piecesEl.textContent = tpl.textContent.trim();
+    }
     this.initPickers();
     this.measure();
-    this.setIndex(Math.min(this.index, Math.max(0, this.n - 1)), { silent: true });
+    this.setIndex(safeIdx, { silent: true });
+    if (this.zoomed) {
+      const activeHero = this.heroes[safeIdx];
+      const num = String(safeIdx + 1).padStart(2, '0');
+      const word = this.lb?.dataset.word || t('runway.viewPrefix');
+      if (this.lbKicker) this.lbKicker.textContent = `${word} ${num}`;
+      if (this.lbName && activeHero) this.lbName.textContent = activeHero.dataset.name || '';
+      if (this.lbCard && !this.lbCard.hidden) {
+        const hotCard = activePanel?.querySelector('.rw__item.is-hot');
+        const hotNum = hotCard?.dataset.rwCard;
+        if (hotCard && hotNum) this.showLightboxCard(hotCard, hotNum);
+      }
+    }
     this.renderAll();
     this.kick();
   }
@@ -1212,8 +1298,9 @@ class RunwaySection extends HTMLElement {
         .map((pin) => {
           const item = liveMap.get(pin.productId);
           if (!item) return '';
-          const tip = `${item.name} · ${money(item.price)}`;
-          return `<button type="button" class="rw__pin" data-rw-pin="${pin.num}" data-product-id="${escapeHtml(item.id)}" data-tip="${escapeHtml(tip)}" style="left:${pin.x}%;top:${pin.y}%;--pi:${pin.num}" aria-label="${pin.num}: ${escapeHtml(item.name)}" tabindex="${look.index === 0 ? 0 : -1}"><span class="rw__pin-dot">${pin.num}</span></button>`;
+          const locItem = getLocalizedProduct(item);
+          const tip = `${locItem.name} · ${money(item.price)}`;
+          return `<button type="button" class="rw__pin" data-rw-pin="${pin.num}" data-product-id="${escapeHtml(item.id)}" data-tip="${escapeHtml(tip)}" style="left:${pin.x}%;top:${pin.y}%;--pi:${pin.num}" aria-label="${pin.num}: ${escapeHtml(locItem.name)}" tabindex="${look.index === this.index ? 0 : -1}"><span class="rw__pin-dot">${pin.num}</span></button>`;
         })
         .join('');
     }
@@ -1226,14 +1313,20 @@ class RunwaySection extends HTMLElement {
       return;
     }
 
+    const selectColorLbl = t('pd.selectColor');
+    const selectSizeLbl = t('pd.selectSize');
+    const closeLbl = t('common.close');
+
     mount.innerHTML = liveLooks.map((look) => {
+      const locLook = getLocalizedLook(look);
       const pieceCount = look.pins.length;
+      const piecesText = t('common.piecesCount', { count: pieceCount });
       const itemsHtml = look.pins
         .map((pin) => {
           const item = liveMap.get(pin.productId);
           if (!item) return '';
+          const locItem = getLocalizedProduct(item);
           const pickerId = `Picker-look-${look.index}-pin-${pin.num}`;
-          const sizeLegend = item.category === 'shoes' ? 'Shoe size' : item.sizes.length === 1 ? 'Fit' : 'Size';
           const firstStocked = item.variants.find((v) => isVariantStocked(v));
           const defaultSize = firstStocked?.o[0] || item.sizes[0] || 'One Size';
           const defaultColor = firstStocked?.o[1] || item.colors[0]?.name || 'Standard';
@@ -1243,57 +1336,59 @@ class RunwaySection extends HTMLElement {
           const sizePills = item.sizes
             .map(
               (sz) =>
-                `<label class="rw__pill"><input type="radio" name="${sizeOptName}" value="${escapeHtml(sz)}" data-rw-option="0"${sz === defaultSize ? ' checked' : ''}><span class="rw__pill-label">${escapeHtml(sz)}</span></label>`
+                `<label class="rw__pill"><input type="radio" name="${sizeOptName}" value="${escapeHtml(sz)}" data-rw-option="0"${sz === defaultSize ? ' checked' : ''}><span class="rw__pill-label">${escapeHtml(getLocalizedSizeLabel(sz))}</span></label>`
             )
             .join('');
 
           const colorSwatches = item.colors
-            .map(
-              (col) =>
-                `<label class="rw__swatch"><input type="radio" name="${colorOptName}" value="${escapeHtml(col.name)}" data-rw-option="1"${col.name === defaultColor ? ' checked' : ''}><span class="rw__swatch-chip" style="--sw:${escapeHtml(col.hex)}" title="${escapeHtml(col.name)}"></span><span class="rw__swatch-label">${escapeHtml(col.name)}</span></label>`
-            )
+            .map((col) => {
+              const locCol = getLocalizedColorName(col.name);
+              return `<label class="rw__swatch"><input type="radio" name="${colorOptName}" value="${escapeHtml(col.name)}" data-rw-option="1"${col.name === defaultColor ? ' checked' : ''}><span class="rw__swatch-chip" style="--sw:${escapeHtml(col.hex)}" title="${escapeHtml(locCol)}"></span><span class="rw__swatch-label">${escapeHtml(locCol)}</span></label>`;
+            })
             .join('');
 
+          const addBtnTxt = t('pd.addToBag', { price: usdRaw(item.price) });
+
           return `
-            <li class="rw__item" data-rw-card="${pin.num}" data-product-id="${escapeHtml(item.id)}" style="--i:${pin.num}" data-title="${escapeHtml(item.name)}">
-              <button type="button" class="rw__media" data-pd-open="${escapeHtml(item.id)}" aria-label="Inspect ${escapeHtml(item.name)}">
-                <img src="${escapeHtml(item.image)}" width="400" height="500" loading="lazy" decoding="async" alt="${escapeHtml(item.name)}">
+            <li class="rw__item" data-rw-card="${pin.num}" data-product-id="${escapeHtml(item.id)}" style="--i:${pin.num}" data-title="${escapeHtml(locItem.name)}">
+              <button type="button" class="rw__media" data-pd-open="${escapeHtml(item.id)}" aria-label="${escapeHtml(locItem.name)}">
+                <img src="${escapeHtml(item.image)}" width="400" height="500" loading="lazy" decoding="async" alt="${escapeHtml(locItem.name)}">
                 <span class="rw__num">${pin.num}</span>
               </button>
               <div class="rw__info">
-                <span class="rw__type">${escapeHtml(item.subCategory)} · ${escapeHtml(item.sku)}</span>
-                <button type="button" class="rw__name" data-pd-open="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
+                <span class="rw__type">${escapeHtml(locItem.subCategory)} · ${escapeHtml(item.sku)}</span>
+                <button type="button" class="rw__name" data-pd-open="${escapeHtml(item.id)}">${escapeHtml(locItem.name)}</button>
                 <div class="rw__price-row">
-                  <span class="rw__price"><span>${money(item.price)}</span></span>
-                  <span class="rw__chosen" data-rw-chosen>${escapeHtml(defaultSize)} · ${escapeHtml(defaultColor)}</span>
+                  <span class="rw__price ltr-num"><span>${money(item.price)}</span></span>
+                  <span class="rw__chosen" data-rw-chosen>${escapeHtml(getLocalizedSizeLabel(defaultSize))} · ${escapeHtml(getLocalizedColorName(defaultColor))}</span>
                 </div>
               </div>
-              <button type="button" class="rw__add" data-rw-add aria-expanded="false" aria-controls="${pickerId}" aria-label="Choose size and color for ${escapeHtml(item.name)}" data-added-label="Added to bag: ${escapeHtml(item.name)}">
+              <button type="button" class="rw__add" data-rw-add aria-expanded="false" aria-controls="${pickerId}" aria-label="${escapeHtml(locItem.name)}" data-added-label="${escapeHtml(t('runway.itemAdded'))}: ${escapeHtml(locItem.name)}">
                 <svg class="rw__add-plus" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
                 <svg class="rw__add-check" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7"/></svg>
                 <svg class="rw__add-spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9"/></svg>
               </button>
               <div class="rw__picker" id="${pickerId}" data-rw-picker hidden>
                 <div class="rw__picker-head">
-                  <img class="rw__picker-img" src="${escapeHtml(item.image)}" width="160" height="200" loading="lazy" decoding="async" alt="${escapeHtml(item.name)}">
+                  <img class="rw__picker-img" src="${escapeHtml(item.image)}" width="160" height="200" loading="lazy" decoding="async" alt="${escapeHtml(locItem.name)}">
                   <div class="rw__picker-meta">
-                    <span class="rw__picker-title">${escapeHtml(item.name)}</span>
-                    <span class="rw__picker-price">${money(item.price)}</span>
+                    <span class="rw__picker-title">${escapeHtml(locItem.name)}</span>
+                    <span class="rw__picker-price ltr-num">${money(item.price)}</span>
                   </div>
-                  <button type="button" class="rw__pick-close" data-rw-pick-close aria-label="Close">
+                  <button type="button" class="rw__pick-close" data-rw-pick-close aria-label="${escapeHtml(closeLbl)}">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>
                   </button>
                 </div>
                 <fieldset class="rw__opt">
-                  <legend class="rw__opt-name">${sizeLegend}: <span data-rw-opt-size>${escapeHtml(defaultSize)}</span></legend>
+                  <legend class="rw__opt-name">${escapeHtml(selectSizeLbl)} <span data-rw-opt-size>${escapeHtml(getLocalizedSizeLabel(defaultSize))}</span></legend>
                   <div class="rw__pills">${sizePills}</div>
                 </fieldset>
                 <fieldset class="rw__opt">
-                  <legend class="rw__opt-name">Color: <span data-rw-opt-color>${escapeHtml(defaultColor)}</span></legend>
+                  <legend class="rw__opt-name">${escapeHtml(selectColorLbl)} <span data-rw-opt-color>${escapeHtml(getLocalizedColorName(defaultColor))}</span></legend>
                   <div class="rw__swatches">${colorSwatches}</div>
                 </fieldset>
                 <button type="button" class="rw__confirm" data-rw-confirm>
-                  <span data-rw-confirm-label data-add="Add to bag — ${money(item.price)}">Add to bag — ${money(item.price)}</span>
+                  <span data-rw-confirm-label data-add="${escapeHtml(addBtnTxt)}">${escapeHtml(addBtnTxt)}</span>
                 </button>
                 <script type="application/json" data-rw-variants>${JSON.stringify(item.variants)}</script>
               </div>
@@ -1307,22 +1402,24 @@ class RunwaySection extends HTMLElement {
         return acc + (it ? it.price : 0);
       }, 0);
       const discounted = Math.round(sum * 0.9);
+      const addAllText = t('runway.addAll', { count: pieceCount, total: usdRaw(discounted) });
+      const addedAllText = t('runway.addedAll', { count: pieceCount });
 
       return `
         <div class="rw__look-panel${look.index === 0 ? ' is-in' : ''}" data-rw-panel="${look.index}"${look.index === 0 ? '' : ' hidden'}>
           <div class="rw__mhead">
-            <span class="rw__mhead-title">${escapeHtml(look.name)}</span>
-            <span class="rw__label">${pieceCount} pieces</span>
+            <span class="rw__mhead-title">${escapeHtml(locLook.name)}</span>
+            <span class="rw__label">${escapeHtml(piecesText)}</span>
           </div>
           <ul class="rw__items" role="list">${itemsHtml}</ul>
           <div class="rw__bundle has-rule">
             <p class="rw__msg" data-rw-msg role="status" aria-live="polite"></p>
             <div class="rw__bundle-row">
               <div class="rw__bundle-copy">
-                <span class="rw__bundle-title">Complete the look</span>
-                <span class="rw__bundle-note">${pieceCount > 0 ? `All ${pieceCount} pieces · Save 10% in store` : 'Explore catalog items below'}</span>
+                <span class="rw__bundle-title">${escapeHtml(t('runway.shopThisLook'))}</span>
+                <span class="rw__bundle-note">${escapeHtml(pieceCount > 0 ? t('runway.selectedLookPieces', { count: pieceCount }) : t('runway.noPublishedDesc'))}</span>
               </div>
-              <div class="rw__bundle-price">
+              <div class="rw__bundle-price ltr-num">
                 <s>${money(sum)}</s>
                 <strong>${money(discounted)}</strong>
               </div>
@@ -1330,16 +1427,16 @@ class RunwaySection extends HTMLElement {
             ${
               pieceCount > 0
                 ? `<button type="button" class="rw__cta" data-rw-all>
-                    <span class="rw__cta-add">Add full look to bag</span>
-                    <span class="rw__cta-m">Add full look (${pieceCount}) — ${money(discounted)}</span>
-                    <span class="rw__cta-done">Full look in your bag</span>
+                    <span class="rw__cta-add">${escapeHtml(addAllText)}</span>
+                    <span class="rw__cta-m">${escapeHtml(addAllText)}</span>
+                    <span class="rw__cta-done">${escapeHtml(addedAllText)}</span>
                     <svg class="rw__cta-arrow" width="22" height="12" viewBox="0 0 26 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 7h24M19 1l6 6-6 6"/></svg>
                     <svg class="rw__cta-spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9"/></svg>
                   </button>`
                 : ''
             }
           </div>
-          <template data-rw-pieces-text>${pieceCount} pieces</template>
+          <template data-rw-pieces-text>${escapeHtml(piecesText)}</template>
         </div>
       `;
     }).join('');
@@ -1352,6 +1449,7 @@ class RunwaySection extends HTMLElement {
     clearTimeout(this.lbClearTimer);
     clearTimeout(this.resizeTimer);
     if (this.unsubStore) this.unsubStore();
+    if (this.unsubLang) this.unsubLang();
     if (this.visObserver) this.visObserver.disconnect();
     if (this.revealObserver) this.revealObserver.disconnect();
     if (this.stageObserver) this.stageObserver.disconnect();
@@ -2029,19 +2127,20 @@ class RunwaySection extends HTMLElement {
     const item = getLiveItemMap().get(productId);
     if (!item) return;
 
+    const locItem = getLocalizedProduct(item);
     const variantId = Number(cardEl.dataset.selected);
     const chosenText = cardEl.querySelector('[data-rw-chosen]')?.textContent || '';
 
     this.lbCard.innerHTML = `
-      <img src="${escapeHtml(item.image)}" width="56" height="70" alt="${escapeHtml(item.name)}">
+      <img src="${escapeHtml(item.image)}" width="56" height="70" alt="${escapeHtml(locItem.name)}">
       <div class="rw__lb-card-info">
-        <span class="rw__lb-card-kicker">Pin 0${pinNum} · ${escapeHtml(item.subCategory)}</span>
-        <strong class="rw__lb-card-title">${escapeHtml(item.name)}</strong>
+        <span class="rw__lb-card-kicker">0${pinNum} · ${escapeHtml(locItem.subCategory)}</span>
+        <strong class="rw__lb-card-title">${escapeHtml(locItem.name)}</strong>
         <span class="rw__lb-card-meta">${money(item.price)} · ${escapeHtml(chosenText)}</span>
       </div>
       <div class="rw__lb-card-actions">
-        <button type="button" class="rw__lb-btn-sec" data-pd-open="${escapeHtml(item.id)}">Options</button>
-        <button type="button" class="rw__lb-btn-pri" data-lb-quick-add="${variantId}"${variantId ? '' : ' disabled'}>${variantId ? 'Add' : 'Sold Out'}</button>
+        <button type="button" class="rw__lb-btn-sec" data-pd-open="${escapeHtml(item.id)}">${escapeHtml(t('common.select'))}</button>
+        <button type="button" class="rw__lb-btn-pri" data-lb-quick-add="${variantId}"${variantId ? '' : ' disabled'}>${escapeHtml(variantId ? t('common.add') : t('common.soldOut'))}</button>
       </div>
     `;
     this.lbCard.hidden = false;
@@ -2069,12 +2168,7 @@ class RunwaySection extends HTMLElement {
       const behavior = this.reduced ? 'auto' : 'smooth';
       if (list) {
         if (list.scrollWidth > list.clientWidth + 4) {
-          const left =
-            card.getBoundingClientRect().left -
-            list.getBoundingClientRect().left +
-            list.scrollLeft -
-            16;
-          list.scrollTo({ left: Math.max(0, left), behavior });
+          card.scrollIntoView({ behavior, inline: 'center', block: 'nearest' });
         } else if (list.scrollHeight > list.clientHeight + 4) {
           const top = card.offsetTop - list.offsetTop - 12;
           list.scrollTo({ top: Math.max(0, top), behavior });
@@ -2185,9 +2279,9 @@ class RunwaySection extends HTMLElement {
     });
 
     const optSizeEl = picker.querySelector('[data-rw-opt-size]');
-    if (optSizeEl) optSizeEl.textContent = selectedSize;
+    if (optSizeEl) optSizeEl.textContent = getLocalizedSizeLabel(selectedSize);
     const optColorEl = picker.querySelector('[data-rw-opt-color]');
-    if (optColorEl) optColorEl.textContent = selectedColor;
+    if (optColorEl) optColorEl.textContent = getLocalizedColorName(selectedColor);
 
     const match = variants.find(
       (v) =>
@@ -2199,19 +2293,19 @@ class RunwaySection extends HTMLElement {
     const confirmLabel = picker.querySelector('[data-rw-confirm-label]');
     const chosenEl = card.querySelector('[data-rw-chosen]');
     if (chosenEl) {
-      chosenEl.textContent = selectedColor
-        ? `${selectedSize} · ${selectedColor}`
-        : selectedSize;
+      const locSize = getLocalizedSizeLabel(selectedSize);
+      const locColor = selectedColor ? getLocalizedColorName(selectedColor) : '';
+      chosenEl.textContent = locColor ? `${locSize} · ${locColor}` : locSize;
     }
 
     if (match) {
       card.dataset.selected = String(match.id);
       if (confirmBtn) confirmBtn.disabled = false;
-      if (confirmLabel) confirmLabel.textContent = confirmLabel.dataset.add || 'Add to bag';
+      if (confirmLabel) confirmLabel.textContent = confirmLabel.dataset.add || t('common.add');
     } else {
       delete card.dataset.selected;
       if (confirmBtn) confirmBtn.disabled = true;
-      if (confirmLabel) confirmLabel.textContent = this.dataset.msgSoldout || 'Sold out';
+      if (confirmLabel) confirmLabel.textContent = this.dataset.msgSoldout || t('common.soldOut');
     }
 
     if (touched) {
@@ -2577,7 +2671,7 @@ class RunwaySection extends HTMLElement {
       const vid = Number(lbAddBtn.dataset.lbQuickAdd);
       if (vid) {
         bag.add([{ id: vid, quantity: 1 }]);
-        lbAddBtn.textContent = 'Added';
+        lbAddBtn.textContent = t('runway.itemAdded');
       }
       return;
     }
@@ -2952,23 +3046,27 @@ class CatalogExplorer {
     this.refresh();
     this.bindEvents();
     subscribeTenantStore(() => this.refresh());
+    subscribeLang(() => this.refresh());
   }
 
   refresh() {
     const liveItems = getLiveItems();
     const liveCats = getLiveCategories();
-    const info = getLiveStoreInfo();
     if (!liveCats.some((c) => c.id === this.activeCategory)) {
       this.activeCategory = 'all';
     }
     if (this.subEl) {
-      this.subEl.textContent = `${liveItems.length} curated pieces from ${info.name} — real-time variant availability and stock.`;
+      this.subEl.textContent = t('catalog.showing', {
+        count: liveItems.length,
+        total: liveItems.length
+      });
     }
     if (this.searchEl) {
-      this.searchEl.placeholder = `Search ${liveItems.length} pieces, SKU, or color...`;
+      this.searchEl.placeholder = t('catalog.searchPlaceholder');
+      this.searchEl.setAttribute('aria-label', t('catalog.searchAria'));
     }
     if (this.resetBtn) {
-      this.resetBtn.textContent = `Show all ${liveItems.length} pieces`;
+      this.resetBtn.textContent = t('catalog.resetFilters');
     }
     this.renderTabs();
     this.renderGrid();
@@ -2983,7 +3081,7 @@ class CatalogExplorer {
       btn.setAttribute('role', 'tab');
       btn.dataset.cat = cat.id;
       btn.setAttribute('aria-selected', cat.id === this.activeCategory ? 'true' : 'false');
-      btn.textContent = `${cat.label} (${cat.countLabel})`;
+      btn.textContent = `${getLocalizedCategoryLabel(cat.id, cat.label)} (${cat.countLabel})`;
       btn.addEventListener('click', () => {
         this.activeCategory = cat.id;
         this.updateTabsState();
@@ -3003,17 +3101,31 @@ class CatalogExplorer {
 
   getFilteredItems() {
     const q = this.searchQuery.trim().toLowerCase();
+    const lang = getLang();
     let list = getLiveItems().filter((item) => {
       if (this.activeCategory !== 'all' && item.category !== this.activeCategory) {
         return false;
       }
       if (!q) return true;
+      const loc = getLocalizedProduct(item);
       const inText =
         item.name.toLowerCase().includes(q) ||
+        (item.nameAr || '').toLowerCase().includes(q) ||
+        (item.nameKu || '').toLowerCase().includes(q) ||
+        loc.name.toLowerCase().includes(q) ||
         item.subCategory.toLowerCase().includes(q) ||
+        loc.subCategory.toLowerCase().includes(q) ||
         item.sku.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||
-        item.colors.some((c) => c.name.toLowerCase().includes(q));
+        (item.descriptionAr || '').toLowerCase().includes(q) ||
+        (item.descriptionKu || '').toLowerCase().includes(q) ||
+        loc.description.toLowerCase().includes(q) ||
+        item.colors.some(
+          (c) =>
+            c.name.toLowerCase().includes(q) ||
+            getLocalizedColorName(c.name, 'ar').toLowerCase().includes(q) ||
+            getLocalizedColorName(c.name, 'ku').toLowerCase().includes(q)
+        );
       return inText;
     });
 
@@ -3022,7 +3134,9 @@ class CatalogExplorer {
     } else if (this.sortBy === 'price-desc') {
       list = [...list].sort((a, b) => b.price - a.price);
     } else if (this.sortBy === 'name-asc') {
-      list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+      list = [...list].sort((a, b) =>
+        getLocalizedProduct(a, lang).name.localeCompare(getLocalizedProduct(b, lang).name, lang)
+      );
     }
     return list;
   }
@@ -3031,14 +3145,26 @@ class CatalogExplorer {
     const liveItems = getLiveItems();
     const filtered = this.getFilteredItems();
     const activeCatObj = getLiveCategories().find((c) => c.id === this.activeCategory);
+    const activeCatName = activeCatObj
+      ? getLocalizedCategoryLabel(activeCatObj.id, activeCatObj.label)
+      : t('nav.catalog');
 
     if (this.metaEl) {
-      this.metaEl.textContent = `Showing ${filtered.length} of ${liveItems.length} pieces — ${activeCatObj ? activeCatObj.label : 'Collection'}`;
+      this.metaEl.textContent = `${t('catalog.showing', { count: filtered.length, total: liveItems.length })} · ${activeCatName}`;
     }
 
     if (!filtered.length) {
       this.gridEl.innerHTML = '';
-      if (this.emptyEl) this.emptyEl.hidden = false;
+      if (this.emptyEl) {
+        const emptyP = this.emptyEl.querySelector('p');
+        if (emptyP) {
+          const q = this.searchQuery.trim();
+          emptyP.textContent = q
+            ? t('catalog.emptyTitle', { query: q })
+            : t('catalog.emptyNoQuery');
+        }
+        this.emptyEl.hidden = false;
+      }
       return;
     }
 
@@ -3046,6 +3172,7 @@ class CatalogExplorer {
 
     const frag = document.createDocumentFragment();
     for (const item of filtered) {
+      const loc = getLocalizedProduct(item);
       const anyStocked = item.variants.find((v) => isVariantStocked(v));
       const activeColor = this.selectedColors.get(item.id) || item.colors[0]?.name || '';
       const defaultSize = item.sizes[0] || 'One Size';
@@ -3062,14 +3189,14 @@ class CatalogExplorer {
       const mediaBtn = document.createElement('button');
       mediaBtn.type = 'button';
       mediaBtn.className = 'cat-media';
-      mediaBtn.setAttribute('aria-label', `Inspect ${item.name}`);
+      mediaBtn.setAttribute('aria-label', loc.name);
       mediaBtn.addEventListener('click', () => {
         productModal.open(item.id, { color: activeColor, size: matchedVariant?.o[0] || defaultSize });
       });
 
       const img = document.createElement('img');
       img.src = item.image;
-      img.alt = item.name;
+      img.alt = loc.name;
       img.loading = 'lazy';
       img.decoding = 'async';
       img.width = 400;
@@ -3079,12 +3206,12 @@ class CatalogExplorer {
       if (!anyStocked) {
         const soldBadge = document.createElement('span');
         soldBadge.className = 'cat-badge is-soldout';
-        soldBadge.textContent = 'Sold Out';
+        soldBadge.textContent = t('common.soldOut');
         mediaBtn.appendChild(soldBadge);
-      } else if (item.badge) {
+      } else if (loc.badge) {
         const badge = document.createElement('span');
         badge.className = 'cat-badge';
-        badge.textContent = item.badge;
+        badge.textContent = loc.badge;
         mediaBtn.appendChild(badge);
       }
 
@@ -3096,14 +3223,14 @@ class CatalogExplorer {
       const subRow = document.createElement('div');
       subRow.className = 'cat-sub-row';
       const subSpan = document.createElement('span');
-      subSpan.textContent = `${item.subCategory} · ${item.sku}`;
+      subSpan.textContent = `${loc.subCategory} · ${item.sku}`;
       subRow.appendChild(subSpan);
       body.appendChild(subRow);
 
       const titleBtn = document.createElement('button');
       titleBtn.type = 'button';
       titleBtn.className = 'cat-name';
-      titleBtn.textContent = item.name;
+      titleBtn.textContent = loc.name;
       titleBtn.addEventListener('click', () => {
         productModal.open(item.id, { color: activeColor, size: matchedVariant?.o[0] || defaultSize });
       });
@@ -3112,26 +3239,27 @@ class CatalogExplorer {
       const priceRow = document.createElement('div');
       priceRow.className = 'cat-price-row';
       const priceEl = document.createElement('span');
-      priceEl.className = 'cat-price';
+      priceEl.className = 'cat-price ltr-num';
       priceEl.textContent = money(item.price);
       const sizesEl = document.createElement('span');
-      sizesEl.className = 'cat-sizes';
+      sizesEl.className = 'cat-sizes ltr-num';
       sizesEl.textContent =
         item.sizes.length > 1
-          ? `${item.sizes[0]}–${item.sizes[item.sizes.length - 1]}`
-          : item.sizes[0] || '';
+          ? `${getLocalizedSizeLabel(item.sizes[0])}–${getLocalizedSizeLabel(item.sizes[item.sizes.length - 1])}`
+          : getLocalizedSizeLabel(item.sizes[0] || '');
       priceRow.append(priceEl, sizesEl);
       body.appendChild(priceRow);
 
       const swatchesWrap = document.createElement('div');
       swatchesWrap.className = 'cat-swatches';
       for (const col of item.colors) {
+        const locCol = getLocalizedColorName(col.name);
         const dot = document.createElement('button');
         dot.type = 'button';
         dot.className = 'cat-dot' + (col.name === activeColor ? ' is-on' : '');
         dot.style.backgroundColor = col.hex;
-        dot.title = col.name;
-        dot.setAttribute('aria-label', `${item.name} in ${col.name}`);
+        dot.title = locCol;
+        dot.setAttribute('aria-label', `${loc.name} · ${locCol}`);
         dot.addEventListener('click', () => {
           this.selectedColors.set(item.id, col.name);
           this.renderGrid();
@@ -3140,7 +3268,7 @@ class CatalogExplorer {
       }
       const colLabel = document.createElement('span');
       colLabel.className = 'cat-color-text';
-      colLabel.textContent = activeColor;
+      colLabel.textContent = getLocalizedColorName(activeColor);
       swatchesWrap.appendChild(colLabel);
       body.appendChild(swatchesWrap);
 
@@ -3150,7 +3278,7 @@ class CatalogExplorer {
       const selectBtn = document.createElement('button');
       selectBtn.type = 'button';
       selectBtn.className = 'cat-btn-sec';
-      selectBtn.textContent = 'Select';
+      selectBtn.textContent = t('common.select');
       selectBtn.addEventListener('click', () => {
         productModal.open(item.id, { color: activeColor, size: matchedVariant?.o[0] || defaultSize });
       });
@@ -3159,18 +3287,20 @@ class CatalogExplorer {
       addBtn.type = 'button';
       addBtn.className = 'cat-btn-pri';
       const quickSize = matchedVariant?.o[0] || defaultSize;
+      const quickSizeLoc = getLocalizedSizeLabel(quickSize);
+      const defaultAddLabel = matchedVariant ? `${t('common.add')} (${quickSizeLoc})` : t('common.soldOut');
       addBtn.disabled = !matchedVariant;
-      addBtn.textContent = matchedVariant ? `Add (${quickSize})` : 'Sold Out';
+      addBtn.textContent = defaultAddLabel;
       addBtn.addEventListener('click', () => {
         if (!matchedVariant) return;
         try {
           bag.add([{ id: matchedVariant.id, quantity: 1 }]);
-          addBtn.textContent = 'Added';
+          addBtn.textContent = t('runway.itemAdded');
           window.setTimeout(() => {
-            addBtn.textContent = `Add (${quickSize})`;
+            addBtn.textContent = `${t('common.add')} (${quickSizeLoc})`;
           }, 1200);
         } catch (err) {
-          bag.toast(err && err.message ? err.message : 'Sold out');
+          bag.toast(err && err.message ? err.message : t('common.soldOut'));
         }
       });
 
@@ -3237,56 +3367,233 @@ const cinemaIntro = new CinematicIntro({
   }
 });
 
+function populateGovernoratesSelect() {
+  const sel = document.getElementById('co-gov');
+  if (!(sel instanceof HTMLSelectElement)) return;
+  const lang = getLang();
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const placeholderOpt = document.createElement('option');
+  placeholderOpt.value = '';
+  placeholderOpt.textContent = t('bag.govSelect', undefined, lang);
+  sel.appendChild(placeholderOpt);
+  for (const gov of IRAQ_GOVERNORATES) {
+    const opt = document.createElement('option');
+    opt.value = gov.value;
+    opt.textContent = lang === 'en' ? gov.en : `${gov[lang]} (${gov.en})`;
+    sel.appendChild(opt);
+  }
+  if (prev) sel.value = prev;
+}
+
+function applyStaticTranslations() {
+  const lang = getLang();
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = t(key, undefined, lang);
+  });
+
+  const openBagBtn = document.getElementById('open-bag');
+  if (openBagBtn) openBagBtn.setAttribute('aria-label', t('nav.openBag', undefined, lang));
+
+  document.querySelectorAll('[data-replay-intro]').forEach((el) => {
+    el.setAttribute('title', t('nav.replayIntroTitle', undefined, lang));
+  });
+
+  if (runwayEl) {
+    runwayEl.setAttribute('data-msg-soldout', t('common.soldOut', undefined, lang));
+    runwayEl.setAttribute('data-msg-error', t('portal.requestFailed', { status: '400' }, lang));
+    const custSpan = runwayEl.querySelector('.rw__customize-btn span');
+    if (custSpan) custSpan.textContent = t('runway.customizeLook', undefined, lang);
+    const panelTitle = runwayEl.querySelector('.rw__panel-title');
+    if (panelTitle) panelTitle.textContent = t('runway.shopThisLook', undefined, lang);
+    const lbHint = runwayEl.querySelector('.rw__lb-hint');
+    if (lbHint) lbHint.textContent = t('runway.tapHotspots', undefined, lang);
+    const lbEl = runwayEl.querySelector('[data-rw-lb]');
+    if (lbEl) lbEl.setAttribute('data-word', t('runway.viewPrefix', undefined, lang));
+    const prevBtn = runwayEl.querySelector('[data-rw-prev]');
+    if (prevBtn) prevBtn.setAttribute('aria-label', t('runway.prev', undefined, lang));
+    const nextBtn = runwayEl.querySelector('[data-rw-next]');
+    if (nextBtn) nextBtn.setAttribute('aria-label', t('runway.next', undefined, lang));
+    const zoomClose = runwayEl.querySelector('[data-rw-zoom-close]');
+    if (zoomClose) zoomClose.setAttribute('aria-label', t('common.close', undefined, lang));
+  }
+
+  const catKicker = document.querySelector('#catalog .cat-kicker');
+  if (catKicker) catKicker.textContent = t('catalog.eyebrow', undefined, lang);
+  const backRunway = document.querySelector('#catalog .cat-back-runway');
+  if (backRunway) backRunway.textContent = t('nav.runway', undefined, lang);
+
+  const sortSel = document.getElementById('catalog-sort');
+  if (sortSel instanceof HTMLSelectElement) {
+    sortSel.setAttribute('aria-label', t('catalog.sortAria', undefined, lang));
+    const optMap = {
+      featured: 'catalog.sortFeatured',
+      'price-asc': 'catalog.sortPriceAsc',
+      'price-desc': 'catalog.sortPriceDesc',
+      'name-asc': 'catalog.sortNameAsc'
+    };
+    Array.from(sortSel.options).forEach((opt) => {
+      const k = optMap[opt.value];
+      if (k) opt.textContent = t(k, undefined, lang);
+    });
+  }
+
+  const unavailTitle = document.getElementById('store-unavail-title');
+  if (unavailTitle) unavailTitle.textContent = t('store.unavailableBanner', { slug: getActiveShopSlug() }, lang);
+  const unavailHome = document.querySelector('#store-unavailable-banner a.cat-btn-pri');
+  if (unavailHome) unavailHome.textContent = t('common.backToStorefront', undefined, lang);
+  const unavailBrowse = document.getElementById('store-unavail-browse');
+  if (unavailBrowse) unavailBrowse.textContent = t('store.viewActiveShops', undefined, lang);
+
+  // Footer labels & links
+  const footerCells = document.querySelectorAll('#store-footer .store-footer-cell dt');
+  if (footerCells[0]) footerCells[0].textContent = t('owner.locationEn', undefined, lang).replace(/\s*\(English\)/i, '');
+  if (footerCells[1]) footerCells[1].textContent = t('conf.phone', undefined, lang);
+  if (footerCells[2]) footerCells[2].textContent = t('bag.shippingTitle', undefined, lang);
+  if (footerCells[3]) footerCells[3].textContent = t('owner.tabOrders', undefined, lang);
+  const footerCellsDd = document.querySelectorAll('#store-footer .store-footer-cell dd');
+  if (footerCellsDd[3]) footerCellsDd[3].textContent = t('bag.deliverySummary', undefined, lang);
+  const footerReplay = document.querySelector('#store-footer [data-replay-intro]');
+  if (footerReplay) footerReplay.textContent = t('nav.replayIntro', undefined, lang);
+  const footerStoresBtn = document.getElementById('footer-stores-btn');
+  if (footerStoresBtn) footerStoresBtn.textContent = t('store.viewActiveShops', undefined, lang);
+  const footerOwner = document.querySelector('#store-footer [data-spa-link="/owner"]');
+  if (footerOwner) footerOwner.textContent = t('store.ownerPortalBtn', undefined, lang);
+  const footerPlatform = document.querySelector('#store-footer [data-spa-link="/platform"]');
+  if (footerPlatform) footerPlatform.textContent = t('store.platformAdminBtn', undefined, lang);
+
+  // Product modal labels
+  const pdClose = document.getElementById('pd-close');
+  if (pdClose) pdClose.setAttribute('aria-label', t('common.close', undefined, lang));
+  const pdColorLegend = document.querySelector('#pd-colors-wrap legend');
+  if (pdColorLegend) {
+    const val = document.getElementById('pd-color-name')?.textContent || '';
+    pdColorLegend.innerHTML = `${escapeHtml(t('pd.selectColor', undefined, lang))} <span id="pd-color-name">${escapeHtml(val)}</span>`;
+    productModal.colorNameEl = document.getElementById('pd-color-name');
+  }
+  const pdSizeLegend = document.getElementById('pd-size-legend');
+  if (pdSizeLegend) {
+    const val = document.getElementById('pd-size-name')?.textContent || '';
+    pdSizeLegend.innerHTML = `${escapeHtml(t('pd.selectSize', undefined, lang))} <span id="pd-size-name">${escapeHtml(val)}</span>`;
+    productModal.sizeNameEl = document.getElementById('pd-size-name');
+  }
+
+  // Bag & Checkout labels
+  const closeBag = document.getElementById('close-bag');
+  if (closeBag) closeBag.setAttribute('aria-label', t('common.close', undefined, lang));
+  const clearBag = document.getElementById('clear-bag');
+  if (clearBag) clearBag.textContent = t('common.delete', undefined, lang);
+  const delivNote = document.querySelector('.bag-delivery-note');
+  if (delivNote) delivNote.textContent = t('bag.deliverySummary', undefined, lang);
+  const coHead = document.getElementById('checkout-heading');
+  if (coHead) coHead.textContent = t('bag.shippingTitle', undefined, lang);
+
+  const labelFor = (id, key) => {
+    const lbl = document.querySelector(`label[for="${id}"]`);
+    if (lbl) lbl.textContent = t(key, undefined, lang);
+  };
+  labelFor('co-name', 'bag.fullName');
+  labelFor('co-phone', 'bag.phone');
+  labelFor('co-gov', 'bag.gov');
+  labelFor('co-city', 'bag.city');
+  labelFor('co-address', 'bag.address');
+  labelFor('co-notes', 'bag.notes');
+
+  const setPlaceholder = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute('placeholder', t(key, undefined, lang));
+  };
+  setPlaceholder('co-name', 'bag.fullNamePlaceholder');
+  setPlaceholder('co-phone', 'bag.phonePlaceholder');
+  setPlaceholder('co-city', 'bag.cityPlaceholder');
+  setPlaceholder('co-address', 'bag.addressPlaceholder');
+  setPlaceholder('co-notes', 'bag.notesPlaceholder');
+  populateGovernoratesSelect();
+
+  const placeBtn = document.getElementById('place-order-btn');
+  if (placeBtn && !bag.isSubmitting) placeBtn.textContent = t('bag.submitOrder', undefined, lang);
+  const waBtn = document.getElementById('whatsapp-order-btn');
+  if (waBtn) waBtn.textContent = t('bag.whatsappOrder', undefined, lang);
+  const waHint = document.querySelector('.bag-wa-hint');
+  if (waHint) waHint.textContent = t('bag.deliverySummary', undefined, lang);
+
+  const confKicker = document.querySelector('.bag-conf-kicker');
+  if (confKicker) confKicker.textContent = t('conf.title', undefined, lang);
+  const confCont = document.getElementById('conf-continue-btn');
+  if (confCont) confCont.textContent = t('conf.continue', undefined, lang);
+  const confWa = document.getElementById('conf-whatsapp-link');
+  if (confWa) confWa.textContent = t('bag.whatsappOrder', undefined, lang);
+
+  // Stores directory modal
+  const stTitle = document.getElementById('stores-dialog-title');
+  if (stTitle) stTitle.textContent = t('store.directoryTitle', undefined, lang);
+  const stSub = document.querySelector('#stores-dialog .stores-sub');
+  if (stSub) stSub.textContent = t('store.directoryDesc', undefined, lang);
+  const stClose = document.getElementById('close-stores-dialog');
+  if (stClose) stClose.setAttribute('aria-label', t('common.close', undefined, lang));
+}
+
 function applyStoreChrome() {
   const info = getLiveStoreInfo();
+  const locStore = getLocalizedStoreInfo(info);
+  const lang = getLang();
   const err = getStorefrontError();
 
-  document.title = `${info.brand} — Runway & Catalog`;
+  const rtlBrand =
+    lang === 'ku' && locStore.kurdishName
+      ? locStore.kurdishName
+      : locStore.arabicName || '';
+
+  document.title = `${locStore.displayTitle} — ${t('nav.runway', undefined, lang)}`;
 
   const brandWordmark = document.getElementById('hdr-brand-wordmark');
   if (brandWordmark) {
-    brandWordmark.innerHTML = info.arabicName
-      ? `${escapeHtml(info.name)} <span class="brand-sep" aria-hidden="true">|</span> <span dir="rtl" lang="ar">${escapeHtml(info.arabicName)}</span>`
-      : escapeHtml(info.name);
+    brandWordmark.innerHTML = rtlBrand
+      ? `${escapeHtml(locStore.name)} <span class="brand-sep" aria-hidden="true">|</span> <span dir="rtl" lang="${lang === 'ku' ? 'ku' : 'ar'}">${escapeHtml(rtlBrand)}</span>`
+      : escapeHtml(locStore.name);
   }
 
   const rwTitle = document.querySelector('.rw__title');
-  if (rwTitle) rwTitle.textContent = info.heroTitle || 'Try the Look.';
+  if (rwTitle) rwTitle.textContent = locStore.heroTitle || '';
 
   const rwSub = document.querySelector('.rw__sub');
-  if (rwSub) rwSub.textContent = info.heroSubtitle || info.offerings || '';
+  if (rwSub) rwSub.textContent = locStore.heroSubtitle || locStore.tagline || '';
 
   const catTitle = document.getElementById('catalog-title');
-  if (catTitle) catTitle.textContent = `${info.name} Collection`;
+  if (catTitle) {
+    catTitle.textContent =
+      lang === 'en' ? `${locStore.name} Collection` : `${t('catalog.title')} · ${locStore.name}`;
+  }
 
   const footerTitle = document.getElementById('store-footer-title');
   if (footerTitle) {
-    footerTitle.innerHTML = info.arabicName
-      ? `${escapeHtml(info.name)} <span class="brand-sep" aria-hidden="true">|</span> <span dir="rtl" lang="ar">${escapeHtml(info.arabicName)}</span>`
-      : escapeHtml(info.name);
+    footerTitle.innerHTML = rtlBrand
+      ? `${escapeHtml(locStore.name)} <span class="brand-sep" aria-hidden="true">|</span> <span dir="rtl" lang="${lang === 'ku' ? 'ku' : 'ar'}">${escapeHtml(rtlBrand)}</span>`
+      : escapeHtml(locStore.name);
   }
 
   const footerDesc = document.getElementById('store-footer-desc');
-  if (footerDesc) footerDesc.textContent = info.offerings || info.heroSubtitle || '';
+  if (footerDesc) footerDesc.textContent = locStore.tagline || locStore.heroSubtitle || '';
 
   const footerLoc = document.getElementById('store-footer-location');
-  if (footerLoc) footerLoc.textContent = info.location || '';
+  if (footerLoc) footerLoc.textContent = locStore.location || '';
 
   const footerPhones = document.getElementById('store-footer-phones');
   if (footerPhones) {
     footerPhones.innerHTML = (info.phones || [])
       .map((ph) => `<a href="tel:${escapeHtml(ph.replace(/\s+/g, ''))}">${escapeHtml(ph)}</a>`)
-      .join(' · ') || 'Available via store booking';
+      .join(' · ') || '—';
   }
 
   const footerDelivery = document.getElementById('store-footer-delivery');
-  if (footerDelivery) footerDelivery.textContent = info.delivery || '';
+  if (footerDelivery) footerDelivery.textContent = locStore.deliveryNote || '';
 
   const bagTitle = document.getElementById('bag-dialog-title');
   if (bagTitle) {
-    bagTitle.innerHTML = info.arabicName
-      ? `${escapeHtml(info.name)} | <span dir="rtl" lang="ar">${escapeHtml(info.arabicName)}</span> — Bag & Checkout`
-      : `${escapeHtml(info.name)} — Bag & Checkout`;
+    bagTitle.innerHTML = rtlBrand
+      ? `${escapeHtml(locStore.name)} | <span dir="rtl" lang="${lang === 'ku' ? 'ku' : 'ar'}">${escapeHtml(rtlBrand)}</span> — ${escapeHtml(t('bag.title'))}`
+      : `${escapeHtml(locStore.name)} — ${escapeHtml(t('bag.title'))}`;
   }
 
   const bagStoreInfo = document.getElementById('store-info');
@@ -3295,9 +3602,15 @@ function applyStoreChrome() {
       .map((ph) => `<a href="tel:${escapeHtml(ph.replace(/\s+/g, ''))}">${escapeHtml(ph)}</a>`)
       .join(' · ');
     bagStoreInfo.innerHTML = `
-      <p><strong>Showroom:</strong> ${escapeHtml(info.location)}</p>
-      <p><strong>Delivery:</strong> ${escapeHtml(info.delivery)}${phonesHtml ? ` · <strong>Phone:</strong> ${phonesHtml}` : ''}</p>
+      <p><strong>${escapeHtml(locStore.name)}:</strong> ${escapeHtml(locStore.location)}</p>
+      <p>${escapeHtml(locStore.deliveryNote)}${phonesHtml ? ` · <span class="ltr-num">${phonesHtml}</span>` : ''}</p>
     `;
+  }
+
+  const pdNote = document.querySelector('.pd-store-note');
+  if (pdNote) {
+    const firstPhone = (info.phones && info.phones[0]) || '07732517586';
+    pdNote.innerHTML = `${escapeHtml(locStore.location)} · <a href="tel:${escapeHtml(firstPhone.replace(/\s+/g, ''))}">${escapeHtml(firstPhone)}</a>`;
   }
 
   const unavailBanner = document.getElementById('store-unavailable-banner');
@@ -3307,7 +3620,7 @@ function applyStoreChrome() {
   if (unavailBanner && unavailMsg && runwaySection && catalogSection) {
     if (err) {
       unavailBanner.hidden = false;
-      unavailMsg.textContent = err;
+      unavailMsg.textContent = translateApiError(err);
       runwaySection.hidden = true;
       catalogSection.hidden = true;
     } else {
@@ -3327,11 +3640,11 @@ const closeStoresBtn = document.getElementById('close-stores-dialog');
 
 async function openStoresDirectory() {
   if (!storesDialog || !storesListEl) return;
-  storesListEl.innerHTML = '<p class="bag-note">Loading active shops...</p>';
-  storesDialog.showModal();
+  storesListEl.innerHTML = `<p class="bag-note">${escapeHtml(t('common.loading'))}</p>`;
+  if (!storesDialog.open) storesDialog.showModal();
   const stores = await fetchActiveStoreDirectory();
   if (!stores.length) {
-    storesListEl.innerHTML = '<p class="bag-note">No active storefronts found.</p>';
+    storesListEl.innerHTML = `<p class="bag-note">${escapeHtml(t('store.noneActive'))}</p>`;
     return;
   }
   const activeSlug = getActiveShopSlug();
@@ -3339,18 +3652,34 @@ async function openStoresDirectory() {
     .map((s) => {
       const path = s.isFlagship ? '/' : `/s/${s.slug}`;
       const isCurrent = s.slug === activeSlug;
+      const locStore = getLocalizedStoreInfo(s);
       return `
         <div class="stores-row${isCurrent ? ' is-current' : ''}">
           <div>
-            <strong>${escapeHtml(s.name)}${s.arabicName ? ` | ${escapeHtml(s.arabicName)}` : ''}</strong>
-            <p>${escapeHtml(s.location || '')}</p>
+            <strong>${escapeHtml(locStore.displayTitle)}</strong>
+            <p>${escapeHtml(locStore.location || '')}</p>
           </div>
-          <button type="button" class="cat-btn-pri" data-switch-store="${escapeHtml(path)}">${isCurrent ? 'Viewing' : 'Enter Store'}</button>
+          <button type="button" class="cat-btn-pri" data-switch-store="${escapeHtml(path)}">${escapeHtml(isCurrent ? t('common.selected') : t('store.visitStorefront'))}</button>
         </div>
       `;
     })
     .join('');
 }
+
+subscribeLang(() => {
+  applyStaticTranslations();
+  applyStoreChrome();
+  bag.render();
+  if (bag.dialog?.open && bag.confEl && !bag.confEl.hidden && bag.lastConfirmedOrder) {
+    bag.renderConfirmation(bag.lastConfirmedOrder);
+  }
+  productModal.refreshIfOpen();
+  if (storesDialog?.open) {
+    void openStoresDirectory();
+  }
+});
+
+applyStaticTranslations();
 
 document.getElementById('open-stores-btn')?.addEventListener('click', openStoresDirectory);
 document.getElementById('footer-stores-btn')?.addEventListener('click', openStoresDirectory);

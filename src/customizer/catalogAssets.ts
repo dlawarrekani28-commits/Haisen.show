@@ -1,3 +1,4 @@
+import { getLang, getLocalizedLook } from '../i18n/index.ts';
 import { getLiveItemMap, getLiveItems, getLiveLooks } from '../store/tenantStore.ts';
 
 export type CustomizerSlot =
@@ -23,14 +24,17 @@ export interface ModelIdentityProfile {
 }
 
 export function getModelProfiles(): ModelIdentityProfile[] {
-  return getLiveLooks().map((look, idx) => ({
-    index: look.index ?? idx,
-    code: look.code || String(idx + 1).padStart(2, '0'),
-    name: look.name,
-    subtitle: look.subtitle || `Model 0${idx + 1}`,
-    portraitUrl: look.model640,
-    fullPhotoUrl: look.model1080 || look.model640
-  }));
+  return getLiveLooks().map((look, idx) => {
+    const loc = getLocalizedLook(look);
+    return {
+      index: look.index ?? idx,
+      code: look.code || String(idx + 1).padStart(2, '0'),
+      name: loc.name,
+      subtitle: loc.subtitle || `Model 0${idx + 1}`,
+      portraitUrl: look.model640,
+      fullPhotoUrl: look.model1080 || look.model640
+    };
+  });
 }
 
 const PRODUCT_SLOT_MAP: Record<string, CustomizerSlot | null> = {
@@ -83,13 +87,20 @@ export function getSlotForProduct(productId: string): CustomizerSlot | null {
 }
 
 export function getNonWearableReason(productId: string): string | null {
+  const lang = getLang();
   if (productId.includes('wallet')) {
+    if (lang === 'ar') return 'محفظة جيب جلدية — ليست طبقة خارجية، ويمكن شراؤها مباشرة من الكتالوج.';
+    if (lang === 'ku') return 'جزدانی چەرمی گیرفان — پارچەی دەرەکی نییە و دەتوانرێت ڕاستەوخۆ بکڕدرێت.';
     return 'Pocket leather accessory — not an exterior garment layer. Purchase directly from catalog.';
   }
   if (productId.includes('folio')) {
+    if (lang === 'ar') return 'حافظة سفر تُحمل باليد — لا توجد صورة ارتداء خارجية.';
+    if (lang === 'ku') return 'فایلی گەشتی دەستی — وێنەی لەبەرکردنی دەرەکی نییە.';
     return 'Hand-carried travel folio — no on-model exterior look photo.';
   }
   if (productId.includes('socks')) {
+    if (lang === 'ar') return 'جوارب تحت البنطال — مغطاة بالبنطال والحذاء.';
+    if (lang === 'ku') return 'گۆرەوی ژێر پانتۆڵ — بە پانتۆڵ و پێڵاو داپۆشراوە.';
     return 'Under-trouser hosiery — concealed by trousers & footwear.';
   }
   return null;
@@ -132,28 +143,19 @@ export function getItemsForTab(tabId: 'jackets' | 'tops' | 'pants' | 'shoes' | '
 }
 
 export function getWearableSlotLabel(slot: CustomizerSlot): string {
-  switch (slot) {
-    case 'jacket':
-      return 'Outerwear';
-    case 'top':
-      return 'Top / Knitwear';
-    case 'pants':
-      return 'Trousers & Jeans';
-    case 'shoes':
-      return 'Footwear';
-    case 'eyewear':
-      return 'Sunglasses';
-    case 'watch':
-      return 'Watch';
-    case 'belt':
-      return 'Belt';
-    case 'bag':
-      return 'Bag';
-    case 'necklace':
-      return 'Jewelry';
-    case 'headwear':
-      return 'Headwear';
-    case 'scarf':
-      return 'Scarf';
-  }
+  const lang = getLang();
+  const labels: Record<CustomizerSlot, { en: string; ar: string; ku: string }> = {
+    jacket: { en: 'Outerwear', ar: 'جاكيت / معطف', ku: 'چاکەت / پاڵتۆ' },
+    top: { en: 'Top / Knitwear', ar: 'كنزة / تيشيرت', ku: 'بلوز / تیشێرت' },
+    pants: { en: 'Trousers & Jeans', ar: 'بناطيل وجينز', ku: 'پانتۆڵ و جینز' },
+    shoes: { en: 'Footwear', ar: 'الأحذية', ku: 'پێڵاو' },
+    eyewear: { en: 'Sunglasses', ar: 'نظارات شمسية', ku: 'چاویلکەی خۆر' },
+    watch: { en: 'Watch', ar: 'ساعة', ku: 'کاتژمێر' },
+    belt: { en: 'Belt', ar: 'حزام', ku: 'قایش' },
+    bag: { en: 'Bag', ar: 'حقيبة', ku: 'جانتا' },
+    necklace: { en: 'Jewelry', ar: 'سلسلة', ku: 'زنجیر' },
+    headwear: { en: 'Headwear', ar: 'قبعة', ku: 'کڵاو' },
+    scarf: { en: 'Scarf', ar: 'وشاح', ku: 'ملپێچ' }
+  };
+  return labels[slot][lang] || labels[slot].en;
 }

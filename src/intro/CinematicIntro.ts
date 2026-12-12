@@ -1,3 +1,5 @@
+import { subscribeLang, t } from '../i18n/index.ts';
+
 export const INTRO_STORAGE_KEY = 'haisen-intro-seen-v1';
 
 export interface CinematicIntroOptions {
@@ -26,6 +28,23 @@ export class CinematicIntro {
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     this.bindEvents();
+    this.syncText();
+    subscribeLang(() => this.syncText());
+  }
+
+  public syncText() {
+    if (this.overlay) {
+      this.overlay.setAttribute('aria-label', t('intro.aria'));
+      const eyebrow = this.overlay.querySelector('.ci-eyebrow');
+      if (eyebrow) eyebrow.textContent = t('intro.eyebrow');
+      const tagline = this.overlay.querySelector('.ci-tagline');
+      if (tagline) tagline.textContent = t('intro.tagline');
+    }
+    if (this.skipBtn) {
+      this.skipBtn.setAttribute('aria-label', t('intro.skip'));
+      const span = this.skipBtn.querySelector('span');
+      if (span) span.textContent = t('intro.skip');
+    }
   }
 
   public hasSeen(): boolean {

@@ -175,12 +175,23 @@ export function createOwnerRouter(): express.Router {
           slug: shop.slug,
           name: shop.name,
           arabicName: shop.arabicName,
+          kurdishName: shop.kurdishName,
           status: shop.status,
           tagline: shop.tagline,
+          taglineAr: shop.taglineAr,
+          taglineKu: shop.taglineKu,
           heroTitle: shop.heroTitle,
+          heroTitleAr: shop.heroTitleAr,
+          heroTitleKu: shop.heroTitleKu,
           heroSubtitle: shop.heroSubtitle,
+          heroSubtitleAr: shop.heroSubtitleAr,
+          heroSubtitleKu: shop.heroSubtitleKu,
           location: shop.location,
+          locationAr: shop.locationAr,
+          locationKu: shop.locationKu,
           deliveryNote: shop.deliveryNote,
+          deliveryNoteAr: shop.deliveryNoteAr,
+          deliveryNoteKu: shop.deliveryNoteKu,
           phones: (() => {
             try {
               const p = JSON.parse(shop.phonesJson);
@@ -214,20 +225,53 @@ export function createOwnerRouter(): express.Router {
       if (typeof body['arabicName'] === 'string') {
         updates.arabicName = body['arabicName'].trim().slice(0, 80);
       }
+      if (typeof body['kurdishName'] === 'string') {
+        updates.kurdishName = body['kurdishName'].trim().slice(0, 80);
+      }
       if (typeof body['tagline'] === 'string') {
         updates.tagline = body['tagline'].trim().slice(0, 260);
+      }
+      if (typeof body['taglineAr'] === 'string') {
+        updates.taglineAr = body['taglineAr'].trim().slice(0, 320);
+      }
+      if (typeof body['taglineKu'] === 'string') {
+        updates.taglineKu = body['taglineKu'].trim().slice(0, 320);
       }
       if (typeof body['heroTitle'] === 'string' && body['heroTitle'].trim()) {
         updates.heroTitle = body['heroTitle'].trim().slice(0, 80);
       }
+      if (typeof body['heroTitleAr'] === 'string') {
+        updates.heroTitleAr = body['heroTitleAr'].trim().slice(0, 80);
+      }
+      if (typeof body['heroTitleKu'] === 'string') {
+        updates.heroTitleKu = body['heroTitleKu'].trim().slice(0, 80);
+      }
       if (typeof body['heroSubtitle'] === 'string') {
         updates.heroSubtitle = body['heroSubtitle'].trim().slice(0, 320);
+      }
+      if (typeof body['heroSubtitleAr'] === 'string') {
+        updates.heroSubtitleAr = body['heroSubtitleAr'].trim().slice(0, 420);
+      }
+      if (typeof body['heroSubtitleKu'] === 'string') {
+        updates.heroSubtitleKu = body['heroSubtitleKu'].trim().slice(0, 420);
       }
       if (typeof body['location'] === 'string') {
         updates.location = body['location'].trim().slice(0, 240);
       }
+      if (typeof body['locationAr'] === 'string') {
+        updates.locationAr = body['locationAr'].trim().slice(0, 280);
+      }
+      if (typeof body['locationKu'] === 'string') {
+        updates.locationKu = body['locationKu'].trim().slice(0, 280);
+      }
       if (typeof body['deliveryNote'] === 'string') {
         updates.deliveryNote = body['deliveryNote'].trim().slice(0, 240);
+      }
+      if (typeof body['deliveryNoteAr'] === 'string') {
+        updates.deliveryNoteAr = body['deliveryNoteAr'].trim().slice(0, 280);
+      }
+      if (typeof body['deliveryNoteKu'] === 'string') {
+        updates.deliveryNoteKu = body['deliveryNoteKu'].trim().slice(0, 280);
       }
       if (typeof body['whatsappNumber'] === 'string') {
         updates.whatsappNumber = body['whatsappNumber'].replace(/\D/g, '').slice(0, 20);
@@ -445,10 +489,14 @@ export function createOwnerRouter(): express.Router {
             slug: p.slug,
             sku: p.sku,
             name: p.name,
+            nameAr: p.nameAr || '',
+            nameKu: p.nameKu || '',
             categorySlug: p.categorySlug,
             subCategory: p.subCategory,
             badge: p.badge,
             description: p.description,
+            descriptionAr: p.descriptionAr || '',
+            descriptionKu: p.descriptionKu || '',
             sellingPrice: Number((p.sellingPriceCents / 100).toFixed(2)),
             wholesaleCost:
               typeof p.wholesaleCostCents === 'number'
@@ -490,11 +538,15 @@ export function createOwnerRouter(): express.Router {
       const body = (req.body || {}) as Record<string, unknown>;
 
       const name = typeof body['name'] === 'string' ? body['name'].trim().slice(0, 120) : '';
+      const nameAr = typeof body['nameAr'] === 'string' ? body['nameAr'].trim().slice(0, 140) : '';
+      const nameKu = typeof body['nameKu'] === 'string' ? body['nameKu'].trim().slice(0, 140) : '';
       const skuRaw = typeof body['sku'] === 'string' ? body['sku'].trim().slice(0, 48) : '';
       const categorySlug = slugify(typeof body['categorySlug'] === 'string' ? body['categorySlug'] : 'more') || 'more';
       const subCategory = typeof body['subCategory'] === 'string' ? body['subCategory'].trim().slice(0, 80) : '';
       const badge = typeof body['badge'] === 'string' ? body['badge'].trim().slice(0, 40) : '';
       const description = typeof body['description'] === 'string' ? body['description'].trim().slice(0, 1200) : '';
+      const descriptionAr = typeof body['descriptionAr'] === 'string' ? body['descriptionAr'].trim().slice(0, 1400) : '';
+      const descriptionKu = typeof body['descriptionKu'] === 'string' ? body['descriptionKu'].trim().slice(0, 1400) : '';
       const sellingPriceNum = Number(body['sellingPrice']);
       const wholesaleRaw = body['wholesaleCost'];
       const wholesalePriceNum =
@@ -605,11 +657,15 @@ export function createOwnerRouter(): express.Router {
             slug,
             sku,
             name,
+            nameAr,
+            nameKu,
             categorySlug,
             subCategory,
             brandLabel: req.owner!.shopName,
             badge,
             description,
+            descriptionAr,
+            descriptionKu,
             sellingPriceCents: Math.round(sellingPriceNum * 100),
             wholesaleCostCents:
               wholesalePriceNum !== null ? Math.round(wholesalePriceNum * 100) : null,
@@ -686,6 +742,12 @@ export function createOwnerRouter(): express.Router {
       if (typeof body['name'] === 'string' && body['name'].trim().length >= 2) {
         updates.name = body['name'].trim().slice(0, 120);
       }
+      if (typeof body['nameAr'] === 'string') {
+        updates.nameAr = body['nameAr'].trim().slice(0, 140);
+      }
+      if (typeof body['nameKu'] === 'string') {
+        updates.nameKu = body['nameKu'].trim().slice(0, 140);
+      }
       if (typeof body['sku'] === 'string' && body['sku'].trim()) {
         updates.sku = body['sku'].trim().slice(0, 48);
       }
@@ -700,6 +762,12 @@ export function createOwnerRouter(): express.Router {
       }
       if (typeof body['description'] === 'string') {
         updates.description = body['description'].trim().slice(0, 1200);
+      }
+      if (typeof body['descriptionAr'] === 'string') {
+        updates.descriptionAr = body['descriptionAr'].trim().slice(0, 1400);
+      }
+      if (typeof body['descriptionKu'] === 'string') {
+        updates.descriptionKu = body['descriptionKu'].trim().slice(0, 1400);
       }
       if (body['sellingPrice'] !== undefined) {
         const sp = Number(body['sellingPrice']);

@@ -1,3 +1,18 @@
+import {
+  getLang,
+  getLocalizedCategoryLabel,
+  getLocalizedColorName,
+  getLocalizedGovernorate,
+  getLocalizedOrderStatus,
+  getLocalizedProduct,
+  getLocalizedSizeLabel,
+  getLocalizedStoreInfo,
+  renderLanguageSwitcherHtml,
+  subscribeLang,
+  t,
+  translateApiError
+} from '../i18n/index.ts';
+
 type OwnerTab = 'overview' | 'products' | 'inventory' | 'orders' | 'customers' | 'runway' | 'settings';
 
 interface OwnerProfile {
@@ -15,12 +30,23 @@ interface OwnerShopInfo {
   slug: string;
   name: string;
   arabicName: string;
+  kurdishName?: string;
   status: string;
   tagline: string;
+  taglineAr?: string;
+  taglineKu?: string;
   heroTitle: string;
+  heroTitleAr?: string;
+  heroTitleKu?: string;
   heroSubtitle: string;
+  heroSubtitleAr?: string;
+  heroSubtitleKu?: string;
   location: string;
+  locationAr?: string;
+  locationKu?: string;
   deliveryNote: string;
+  deliveryNoteAr?: string;
+  deliveryNoteKu?: string;
   phones: string[];
   whatsappNumber: string;
   orderEmail: string;
@@ -63,10 +89,14 @@ interface OwnerProduct {
   slug: string;
   sku: string;
   name: string;
+  nameAr?: string;
+  nameKu?: string;
   categorySlug: string;
   subCategory: string;
   badge: string;
   description: string;
+  descriptionAr?: string;
+  descriptionKu?: string;
   sellingPrice: number;
   wholesaleCost: number | null;
   primaryImageUrl: string;
@@ -152,6 +182,7 @@ interface OwnerRenderAsset {
 
 const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const fmtMoney = (n: number) => moneyFmt.format(Number.isFinite(n) ? n : 0);
+const fmtRawNum = (n: number) => (Number.isFinite(n) ? n : 0).toFixed(2);
 
 function escapeHtml(str: string): string {
   return String(str)
@@ -181,6 +212,7 @@ export class OwnerPortal {
   private shop: OwnerShopInfo | null = null;
   private activeTab: OwnerTab = 'overview';
   private loading = true;
+  private mounted = false;
   private bannerError = '';
 
   private overview: OwnerOverview | null = null;
@@ -207,6 +239,11 @@ export class OwnerPortal {
     this.onNavigate = opts.onNavigate;
     this.onToast = opts.onToast;
     this.bindRootEvents();
+    subscribeLang(() => {
+      if (this.mounted) {
+        this.render();
+      }
+    });
   }
 
   private async ownerFetch(url: string, init: RequestInit = {}): Promise<Response> {
@@ -226,6 +263,7 @@ export class OwnerPortal {
   }
 
   public async mount() {
+    this.mounted = true;
     this.loading = true;
     this.bannerError = '';
     this.render();
@@ -246,11 +284,12 @@ export class OwnerPortal {
       this.shop = null;
     } finally {
       this.loading = false;
-      this.render();
+      if (this.mounted) this.render();
     }
   }
 
   public unmount() {
+    this.mounted = false;
     this.root.innerHTML = '';
   }
 
@@ -303,7 +342,7 @@ export class OwnerPortal {
     const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
     if (btn) {
       btn.disabled = true;
-      btn.textContent = 'Signing in...';
+      btn.textContent = t('owner.signingIn');
     }
 
     try {
@@ -318,7 +357,7 @@ export class OwnerPortal {
         error?: string;
       };
       if (!res.ok || !data.ok || !data.owner) {
-        this.bannerError = data.error || 'Sign-in failed.';
+        this.bannerError = translateApiError(data.error || 'Invalid username or password.');
         this.render();
         return;
       }
@@ -331,9 +370,12 @@ export class OwnerPortal {
       }
       await this.loadAllOwnerData();
       this.render();
-      this.onToast(`Signed in to ${this.owner.shopName}`);
+      const locShop = getLocalizedStoreInfo(
+        this.shop || { slug: this.owner.shopSlug, name: this.owner.shopName, arabicName: this.owner.shopArabicName }
+      );
+      this.onToast(locShop.displayTitle);
     } catch {
-      this.bannerError = 'Network error while signing in.';
+      this.bannerError = t('portal.requestFailed', { status: 'Network' });
       this.render();
     }
   }
@@ -355,7 +397,14 @@ export class OwnerPortal {
 
   private openProductEditor(product: OwnerProduct | null) {
     if (product) {
-      this.editingProduct = { ...product };
+      const loc = getLocalizedProduct({ ...product, id: product.slug }, getLang());
+      this.editingProduct = {
+        ...product,
+        nameAr: product.nameAr || (getLang() === 'ar' ? loc.name : ''),
+        nameKu: product.nameKu || (getLang() === 'ku' ? loc.name : ''),
+        descriptionAr: product.descriptionAr || '',
+        descriptionKu: product.descriptionKu || ''
+      };
       this.editingVariants = product.variants.map((v) => ({ ...v }));
       this.editingImages =
         product.images.length > 0
@@ -364,11 +413,15 @@ export class OwnerPortal {
     } else {
       this.editingProduct = {
         name: '',
+        nameAr: '',
+        nameKu: '',
         sku: '',
         categorySlug: this.categories[0]?.slug || 'jackets',
         subCategory: 'Menswear',
         badge: '',
         description: '',
+        descriptionAr: '',
+        descriptionKu: '',
         sellingPrice: 0,
         wholesaleCost: null,
         publicationStatus: 'published',
@@ -393,7 +446,7 @@ export class OwnerPortal {
       });
       const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
-        throw new Error(data.error || 'Image upload failed.');
+        throw new Error(translateApiError(data.error));
       }
       urls.push(data.url);
     }
@@ -403,11 +456,15 @@ export class OwnerPortal {
   private async saveProductForm(form: HTMLFormElement) {
     const fd = new FormData(form);
     const name = String(fd.get('name') || '').trim();
+    const nameAr = String(fd.get('nameAr') || '').trim();
+    const nameKu = String(fd.get('nameKu') || '').trim();
     const sku = String(fd.get('sku') || '').trim();
     const categorySlug = String(fd.get('categorySlug') || 'jackets').trim();
     const subCategory = String(fd.get('subCategory') || '').trim();
     const badge = String(fd.get('badge') || '').trim();
     const description = String(fd.get('description') || '').trim();
+    const descriptionAr = String(fd.get('descriptionAr') || '').trim();
+    const descriptionKu = String(fd.get('descriptionKu') || '').trim();
     const sellingPrice = Number(fd.get('sellingPrice'));
     const wholesaleRaw = String(fd.get('wholesaleCost') || '').trim();
     const wholesaleCost = wholesaleRaw === '' ? null : Number(wholesaleRaw);
@@ -416,11 +473,15 @@ export class OwnerPortal {
 
     const payload = {
       name,
+      nameAr,
+      nameKu,
       sku,
       categorySlug,
       subCategory,
       badge,
       description,
+      descriptionAr,
+      descriptionKu,
       sellingPrice,
       wholesaleCost,
       publicationStatus,
@@ -433,7 +494,7 @@ export class OwnerPortal {
     const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
     if (btn) {
       btn.disabled = true;
-      btn.textContent = 'Saving...';
+      btn.textContent = t('common.saving');
     }
 
     try {
@@ -447,19 +508,19 @@ export class OwnerPortal {
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        this.onToast(data.error || 'Could not save product.');
+        this.onToast(translateApiError(data.error));
         return;
       }
       this.editingProduct = null;
       await this.loadAllOwnerData();
       this.render();
-      this.onToast(isEdit ? 'Product updated' : 'Product published to your store');
+      this.onToast(t('owner.savedProduct'));
     } catch {
-      this.onToast('Network error saving product.');
+      this.onToast(t('portal.requestFailed', { status: 'Network' }));
     } finally {
       if (btn) {
         btn.disabled = false;
-        btn.textContent = 'Save Product';
+        btn.textContent = t('owner.saveProduct');
       }
     }
   }
@@ -494,11 +555,22 @@ export class OwnerPortal {
           body: JSON.stringify({
             name: String(fd.get('name') || ''),
             arabicName: String(fd.get('arabicName') || ''),
+            kurdishName: String(fd.get('kurdishName') || ''),
             tagline: String(fd.get('tagline') || ''),
+            taglineAr: String(fd.get('taglineAr') || ''),
+            taglineKu: String(fd.get('taglineKu') || ''),
             heroTitle: String(fd.get('heroTitle') || ''),
+            heroTitleAr: String(fd.get('heroTitleAr') || ''),
+            heroTitleKu: String(fd.get('heroTitleKu') || ''),
             heroSubtitle: String(fd.get('heroSubtitle') || ''),
+            heroSubtitleAr: String(fd.get('heroSubtitleAr') || ''),
+            heroSubtitleKu: String(fd.get('heroSubtitleKu') || ''),
             location: String(fd.get('location') || ''),
+            locationAr: String(fd.get('locationAr') || ''),
+            locationKu: String(fd.get('locationKu') || ''),
             deliveryNote: String(fd.get('deliveryNote') || ''),
+            deliveryNoteAr: String(fd.get('deliveryNoteAr') || ''),
+            deliveryNoteKu: String(fd.get('deliveryNoteKu') || ''),
             whatsappNumber: String(fd.get('whatsappNumber') || ''),
             orderEmail: String(fd.get('orderEmail') || ''),
             phones
@@ -506,11 +578,11 @@ export class OwnerPortal {
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          this.onToast(data.error || 'Failed to save store settings.');
+          this.onToast(translateApiError(data.error));
           return;
         }
         await this.mount();
-        this.onToast('Store settings saved');
+        this.onToast(t('owner.savedSettings'));
         return;
       }
 
@@ -526,12 +598,12 @@ export class OwnerPortal {
         });
         const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
         if (!res.ok) {
-          this.onToast(data.error || 'Could not update password.');
+          this.onToast(translateApiError(data.error));
           return;
         }
         if (data.token) this.sessionToken = data.token;
         form.reset();
-        this.onToast('Password updated securely');
+        this.onToast(t('owner.passUpdated'));
         return;
       }
 
@@ -549,12 +621,12 @@ export class OwnerPortal {
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          this.onToast(data.error || 'Failed to add model.');
+          this.onToast(translateApiError(data.error));
           return;
         }
         await this.loadAllOwnerData();
         this.render();
-        this.onToast('Runway model added');
+        this.onToast(t('owner.savedModel'));
         return;
       }
 
@@ -575,12 +647,12 @@ export class OwnerPortal {
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          this.onToast(data.error || 'Failed to save render asset.');
+          this.onToast(translateApiError(data.error));
           return;
         }
         await this.loadAllOwnerData();
         this.render();
-        this.onToast('Garment render asset saved');
+        this.onToast(t('owner.savedAsset'));
       }
     });
 
@@ -601,9 +673,9 @@ export class OwnerPortal {
             this.editingImages.push({ url, colorName: '' });
           }
           this.render();
-          this.onToast(`Uploaded ${urls.length} image(s)`);
+          this.onToast(t('common.itemsCount', { count: urls.length }));
         } catch (err) {
-          this.onToast(err instanceof Error ? err.message : 'Upload failed.');
+          this.onToast(err instanceof Error ? translateApiError(err.message) : t('portal.requestFailed', { status: 'Upload' }));
         }
         return;
       }
@@ -613,9 +685,9 @@ export class OwnerPortal {
           const [url] = await this.uploadDeviceImages(tgt.files);
           const urlInput = document.getElementById('op-model-image-url') as HTMLInputElement | null;
           if (urlInput && url) urlInput.value = url;
-          this.onToast('Model photo uploaded');
+          this.onToast(t('owner.savedModel'));
         } catch (err) {
-          this.onToast(err instanceof Error ? err.message : 'Upload failed.');
+          this.onToast(err instanceof Error ? translateApiError(err.message) : t('portal.requestFailed', { status: 'Upload' }));
         }
         return;
       }
@@ -651,16 +723,12 @@ export class OwnerPortal {
           body: JSON.stringify({ status })
         });
         if (!res.ok) {
-          this.onToast('Failed to update order status.');
+          this.onToast(t('portal.requestFailed', { status: res.status }));
           return;
         }
         await this.loadAllOwnerData();
         this.render();
-        this.onToast(
-          status === 'cancelled'
-            ? 'Order cancelled and item stock restored'
-            : `Order updated to ${status}`
-        );
+        this.onToast(t('owner.statusUpdated', { status: getLocalizedOrderStatus(status) }));
       }
     });
 
@@ -699,7 +767,7 @@ export class OwnerPortal {
         const link = `${window.location.origin}/s/${this.shop.slug}`;
         try {
           await navigator.clipboard.writeText(link);
-          this.onToast('Store link copied');
+          this.onToast(link);
         } catch {
           this.onToast(link);
         }
@@ -787,12 +855,12 @@ export class OwnerPortal {
         const pid = Number(delProdBtn.getAttribute('data-op-del-prod'));
         const res = await this.ownerFetch(`/api/owner/products/${pid}`, { method: 'DELETE' });
         if (!res.ok) {
-          this.onToast('Failed to delete product.');
+          this.onToast(t('portal.requestFailed', { status: res.status }));
           return;
         }
         await this.loadAllOwnerData();
         this.render();
-        this.onToast('Product deleted');
+        this.onToast(t('owner.deletedProduct'));
         return;
       }
 
@@ -807,12 +875,12 @@ export class OwnerPortal {
           body: JSON.stringify({ stockQty: nextQty })
         });
         if (!res.ok) {
-          this.onToast('Could not update stock.');
+          this.onToast(t('portal.requestFailed', { status: res.status }));
           return;
         }
         await this.loadAllOwnerData();
         this.render();
-        this.onToast('Stock updated');
+        this.onToast(t('owner.savedStock'));
         return;
       }
 
@@ -833,12 +901,12 @@ export class OwnerPortal {
           })
         });
         if (!res.ok) {
-          this.onToast('Could not update variant stock.');
+          this.onToast(t('portal.requestFailed', { status: res.status }));
           return;
         }
         await this.loadAllOwnerData();
         this.render();
-        this.onToast('Variant inventory saved');
+        this.onToast(t('owner.savedStock'));
         return;
       }
 
@@ -873,12 +941,12 @@ export class OwnerPortal {
           body: JSON.stringify({ pins: existingPins })
         });
         if (!res.ok) {
-          this.onToast('Failed to update runway pins.');
+          this.onToast(t('portal.requestFailed', { status: res.status }));
           return;
         }
         await this.loadAllOwnerData();
         this.render();
-        this.onToast('Runway pin mapped');
+        this.onToast(t('owner.pinSaved'));
       }
     });
   }
@@ -887,10 +955,13 @@ export class OwnerPortal {
     return `
       <div class="pr-auth-shell">
         <div class="pr-auth-card">
+          <div class="pr-auth-lang-bar">
+            ${renderLanguageSwitcherHtml('lang-switch--portal')}
+          </div>
           <div class="pr-auth-top">
-            <span class="pr-kicker">HAISEN Multi-Store Platform</span>
-            <h1>Shop Owner Portal</h1>
-            <p>Sign in with your private store username and password to manage your products, wholesale costs, inventory, orders, and runway studio.</p>
+            <span class="pr-kicker">${escapeHtml(t('owner.authEyebrow'))}</span>
+            <h1>${escapeHtml(t('owner.authTitle'))}</h1>
+            <p>${escapeHtml(t('owner.authSubtitle'))}</p>
           </div>
 
           ${
@@ -901,19 +972,19 @@ export class OwnerPortal {
 
           <form id="op-login-form" class="pr-form">
             <label class="pr-field">
-              <span>Username</span>
-              <input name="username" type="text" autocomplete="username" required placeholder="Enter shop username">
+              <span>${escapeHtml(t('owner.username'))}</span>
+              <input name="username" type="text" autocomplete="username" required placeholder="${escapeHtml(t('owner.usernamePlaceholder'))}" dir="ltr">
             </label>
             <label class="pr-field">
-              <span>Password</span>
-              <input name="password" type="password" autocomplete="current-password" required placeholder="Enter private password">
+              <span>${escapeHtml(t('owner.password'))}</span>
+              <input name="password" type="password" autocomplete="current-password" required placeholder="••••••••" dir="ltr">
             </label>
-            <button type="submit" class="pr-btn pr-btn--pri">Sign In to My Store</button>
+            <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.signIn'))}</button>
           </form>
 
           <div class="pr-auth-links">
-            <button type="button" class="pr-link-btn" data-portal-nav="/">Back to Flagship Storefront</button>
-            <button type="button" class="pr-link-btn" data-portal-nav="/platform">Platform Super Admin</button>
+            <button type="button" class="pr-link-btn" data-portal-nav="/">${escapeHtml(t('owner.backToShowroom'))}</button>
+            <button type="button" class="pr-link-btn" data-portal-nav="/platform">${escapeHtml(t('store.platformAdminBtn'))}</button>
           </div>
         </div>
       </div>
@@ -922,67 +993,67 @@ export class OwnerPortal {
 
   private renderOverview(): string {
     const ov = this.overview;
-    if (!ov) return '<p class="pr-muted">Loading overview...</p>';
+    if (!ov) return `<p class="pr-muted">${escapeHtml(t('owner.loadingOverview'))}</p>`;
 
     return `
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>Store Overview</h2>
-            <p>Live metrics scoped exclusively to ${escapeHtml(this.owner?.shopName || '')}.</p>
+            <h2>${escapeHtml(t('owner.overviewTitle'))}</h2>
+            <p>${escapeHtml(t('owner.overviewSub', { slug: this.owner?.shopSlug || 'haisen' }))}</p>
           </div>
-          <button type="button" class="pr-btn pr-btn--pri" id="op-new-product">+ Add Product</button>
+          <button type="button" class="pr-btn pr-btn--pri" id="op-new-product">${escapeHtml(t('owner.addProduct'))}</button>
         </div>
 
         <div class="pr-kpi-grid">
           <article class="pr-kpi">
-            <span>Revenue</span>
+            <span>${escapeHtml(t('owner.kpiRevenue'))}</span>
             <strong class="pr-num">${fmtMoney(ov.totalRevenue)}</strong>
-            <small>${ov.totalOrders} total orders</small>
+            <small>${escapeHtml(t('owner.kpiOrders'))}: <span class="ltr-num">${ov.totalOrders}</span></small>
           </article>
           <article class="pr-kpi">
-            <span>Wholesale Cost (Private)</span>
+            <span>${escapeHtml(t('owner.thWholesale'))}</span>
             <strong class="pr-num">${fmtMoney(ov.totalTrackedCost)}</strong>
-            <small>Never exposed publicly</small>
+            <small>${escapeHtml(t('owner.wholesaleHidden'))}</small>
           </article>
           <article class="pr-kpi">
-            <span>Estimated Profit</span>
+            <span>${escapeHtml(t('owner.kpiProfit'))}</span>
             <strong class="pr-num">${ov.estimatedProfit !== null ? fmtMoney(ov.estimatedProfit) : '—'}</strong>
-            <small>Based on tracked items</small>
+            <small>${escapeHtml(t('owner.kpiSubProfit'))}</small>
           </article>
           <article class="pr-kpi">
-            <span>Catalog</span>
+            <span>${escapeHtml(t('owner.kpiCatalog'))}</span>
             <strong class="pr-num">${ov.publishedProducts} / ${ov.totalProducts}</strong>
-            <small>Published products</small>
+            <small>${escapeHtml(t('owner.kpiSubPublished', { count: ov.publishedProducts }))}</small>
           </article>
           <article class="pr-kpi">
-            <span>Low Stock Variants</span>
+            <span>${escapeHtml(t('owner.lowStockAlerts'))}</span>
             <strong class="pr-num">${ov.lowStockVariants}</strong>
-            <small>1–3 units remaining</small>
+            <small>${escapeHtml(t('owner.kpiSubLowStock', { count: ov.lowStockVariants, out: ov.outOfStockVariants }))}</small>
           </article>
           <article class="pr-kpi">
-            <span>Sold Out Variants</span>
-            <strong class="pr-num">${ov.outOfStockVariants}</strong>
-            <small>${ov.totalCustomers} unique customers</small>
+            <span>${escapeHtml(t('owner.kpiCustomers'))}</span>
+            <strong class="pr-num">${ov.totalCustomers}</strong>
+            <small>${escapeHtml(t('owner.kpiSubSavedProfiles'))}</small>
           </article>
         </div>
 
         <div class="pr-panel-box">
-          <h3>Recent Orders</h3>
+          <h3>${escapeHtml(t('owner.recentOrders'))}</h3>
           ${
             this.orders.length === 0
-              ? '<p class="pr-muted">No orders received yet.</p>'
+              ? `<p class="pr-muted">${escapeHtml(t('owner.noOrdersYet'))}</p>`
               : `<div class="pr-list">${this.orders
                   .slice(0, 5)
                   .map(
                     (o) => `
                   <div class="pr-row">
                     <div>
-                      <strong>#${escapeHtml(o.orderNumber)}</strong>
-                      <p class="pr-sub">${escapeHtml(o.customerFullName)} · ${escapeHtml(o.governorate)} · ${o.totalQuantity} pcs</p>
+                      <strong class="ltr-num">#${escapeHtml(o.orderNumber)}</strong>
+                      <p class="pr-sub">${escapeHtml(o.customerFullName)} · ${escapeHtml(getLocalizedGovernorate(o.governorate))} · ${escapeHtml(t('common.piecesCount', { count: o.totalQuantity }))}</p>
                     </div>
                     <div class="pr-row-right">
-                      <span class="pr-status pr-status--${o.status}">${escapeHtml(o.status)}</span>
+                      <span class="pr-status pr-status--${o.status}">${escapeHtml(getLocalizedOrderStatus(o.status))}</span>
                       <strong class="pr-num">${fmtMoney(o.totalAmount)}</strong>
                     </div>
                   </div>
@@ -997,69 +1068,86 @@ export class OwnerPortal {
 
   private renderProducts(): string {
     const q = this.productSearch.trim().toLowerCase();
+    const lang = getLang();
     const filtered = this.products.filter((p) => {
       if (this.productCategoryFilter !== 'all' && p.categorySlug !== this.productCategoryFilter) {
         return false;
       }
       if (!q) return true;
+      const loc = getLocalizedProduct({ ...p, id: p.slug }, lang);
       return (
         p.name.toLowerCase().includes(q) ||
+        (p.nameAr || '').toLowerCase().includes(q) ||
+        (p.nameKu || '').toLowerCase().includes(q) ||
+        loc.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
-        p.subCategory.toLowerCase().includes(q)
+        p.subCategory.toLowerCase().includes(q) ||
+        loc.subCategory.toLowerCase().includes(q)
       );
     });
+
+    const getPubLabel = (p: OwnerProduct) => {
+      if (!p.isAvailable) return t('common.outOfStock');
+      if (p.publicationStatus === 'draft') return t('owner.statusDraft');
+      if (p.publicationStatus === 'archived') return t('owner.statusArchived');
+      return t('owner.statusPublished');
+    };
 
     return `
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>Products &amp; Private Costs</h2>
-            <p>${this.products.length} products in your shop catalog.</p>
+            <h2>${escapeHtml(t('owner.productsTitle', { count: this.products.length }))}</h2>
+            <p>${escapeHtml(t('owner.productsSub'))}</p>
           </div>
-          <button type="button" class="pr-btn pr-btn--pri" id="op-new-product">+ Add Product</button>
+          <button type="button" class="pr-btn pr-btn--pri" id="op-new-product">${escapeHtml(t('owner.addProduct'))}</button>
         </div>
 
         <div class="pr-toolbar">
-          <input id="op-prod-search" class="pr-input" type="search" value="${escapeHtml(this.productSearch)}" placeholder="Search product name or SKU...">
+          <input id="op-prod-search" class="pr-input" type="search" value="${escapeHtml(this.productSearch)}" placeholder="${escapeHtml(t('owner.searchProductsPlaceholder'))}">
           <select id="op-prod-cat" class="pr-select">
-            <option value="all"${this.productCategoryFilter === 'all' ? ' selected' : ''}>All categories</option>
+            <option value="all"${this.productCategoryFilter === 'all' ? ' selected' : ''}>${escapeHtml(t('owner.allCategories'))}</option>
             ${this.categories
               .map(
                 (c) =>
-                  `<option value="${escapeHtml(c.slug)}"${this.productCategoryFilter === c.slug ? ' selected' : ''}>${escapeHtml(c.label)}</option>`
+                  `<option value="${escapeHtml(c.slug)}"${this.productCategoryFilter === c.slug ? ' selected' : ''}>${escapeHtml(getLocalizedCategoryLabel(c.slug, c.label, lang))}</option>`
               )
               .join('')}
           </select>
         </div>
 
         <div class="pr-prod-list">
-          ${filtered
-            .map(
-              (p) => `
+          ${filtered.length === 0
+            ? `<p class="pr-muted">${escapeHtml(t('owner.noProductsFound'))}</p>`
+            : filtered
+                .map((p) => {
+                  const loc = getLocalizedProduct({ ...p, id: p.slug }, lang);
+                  const catName = getLocalizedCategoryLabel(p.categorySlug, p.categorySlug, lang);
+                  return `
             <article class="pr-prod-card">
-              <img src="${escapeHtml(p.primaryImageUrl)}" alt="${escapeHtml(p.name)}" loading="lazy">
+              <img src="${escapeHtml(p.primaryImageUrl)}" alt="${escapeHtml(loc.name)}" loading="lazy">
               <div class="pr-prod-body">
                 <div class="pr-prod-top">
-                  <span class="pr-meta">${escapeHtml(p.sku)} · ${escapeHtml(p.categorySlug)}</span>
+                  <span class="pr-meta"><span class="ltr-num">${escapeHtml(p.sku)}</span> · ${escapeHtml(catName)}</span>
                   <span class="pr-status pr-status--${p.publicationStatus === 'published' && p.isAvailable ? 'active' : 'muted'}">${escapeHtml(
-                    p.isAvailable ? p.publicationStatus : 'unavailable'
+                    getPubLabel(p)
                   )}</span>
                 </div>
-                <h3>${escapeHtml(p.name)}</h3>
+                <h3>${escapeHtml(loc.name)}</h3>
                 <div class="pr-price-stats">
-                  <span>Sell: <strong class="pr-num">${fmtMoney(p.sellingPrice)}</strong></span>
-                  <span>Cost: <strong class="pr-num">${p.wholesaleCost !== null ? fmtMoney(p.wholesaleCost) : '—'}</strong></span>
-                  <span>Stock: <strong class="pr-num">${p.totalStock}</strong></span>
+                  <span>${escapeHtml(t('owner.thSelling'))}: <strong class="pr-num">${fmtMoney(p.sellingPrice)}</strong></span>
+                  <span>${escapeHtml(t('owner.thWholesale'))}: <strong class="pr-num">${p.wholesaleCost !== null ? fmtMoney(p.wholesaleCost) : '—'}</strong></span>
+                  <span>${escapeHtml(t('owner.thStock'))}: <strong class="pr-num">${p.totalStock}</strong></span>
                 </div>
                 <div class="pr-card-actions">
-                  <button type="button" class="pr-btn pr-btn--sec" data-op-edit-prod="${p.id}">Edit</button>
-                  <button type="button" class="pr-btn pr-btn--ghost" data-op-del-prod="${p.id}">Delete</button>
+                  <button type="button" class="pr-btn pr-btn--sec" data-op-edit-prod="${p.id}">${escapeHtml(t('common.edit'))}</button>
+                  <button type="button" class="pr-btn pr-btn--ghost" data-op-del-prod="${p.id}">${escapeHtml(t('common.delete'))}</button>
                 </div>
               </div>
             </article>
-          `
-            )
-            .join('')}
+          `;
+                })
+                .join('')}
         </div>
       </section>
     `;
@@ -1069,89 +1157,111 @@ export class OwnerPortal {
     if (!this.editingProduct) return '';
     const p = this.editingProduct;
     const isEdit = Boolean(p.id);
+    const lang = getLang();
 
     return `
       <div class="pr-modal-backdrop">
-        <div class="pr-modal" role="dialog" aria-modal="true" aria-label="${isEdit ? 'Edit Product' : 'New Product'}">
+        <div class="pr-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(isEdit ? t('owner.editProductTitle') : t('owner.newProductTitle'))}">
           <div class="pr-modal-head">
-            <h3>${isEdit ? `Edit: ${escapeHtml(p.name || '')}` : 'Add New Product'}</h3>
-            <button type="button" class="pr-icon-close" id="op-editor-close" aria-label="Close">×</button>
+            <h3>${isEdit ? `${escapeHtml(t('owner.editProductTitle'))}: ${escapeHtml(p.name || '')}` : escapeHtml(t('owner.newProductTitle'))}</h3>
+            <button type="button" class="pr-icon-close" id="op-editor-close" aria-label="${escapeHtml(t('common.close'))}">×</button>
           </div>
 
           <form id="op-product-form" class="pr-form">
-            <div class="pr-grid-2">
+            <p class="pr-sub">${escapeHtml(t('owner.multilingualHint'))}</p>
+            <div class="pr-grid-3">
               <label class="pr-field">
-                <span>Product Name *</span>
-                <input name="name" required value="${escapeHtml(p.name || '')}" placeholder="e.g. Wool Bomber Jacket">
+                <span>${escapeHtml(t('owner.fieldNameEn'))}</span>
+                <input name="name" required value="${escapeHtml(p.name || '')}" placeholder="e.g. Wool Bomber Jacket" dir="ltr">
               </label>
               <label class="pr-field">
-                <span>SKU</span>
-                <input name="sku" value="${escapeHtml(p.sku || '')}" placeholder="Auto-generated if blank">
+                <span>${escapeHtml(t('owner.fieldNameAr'))}</span>
+                <input name="nameAr" value="${escapeHtml(p.nameAr || '')}" placeholder="مثال: جاكيت بومبر صوف" dir="rtl">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.fieldNameKu'))}</span>
+                <input name="nameKu" value="${escapeHtml(p.nameKu || '')}" placeholder="نموونە: چاکەتی بۆمبەری خوری" dir="rtl">
               </label>
             </div>
 
             <div class="pr-grid-3">
               <label class="pr-field">
-                <span>Category</span>
+                <span>${escapeHtml(t('owner.fieldSku'))}</span>
+                <input name="sku" value="${escapeHtml(p.sku || '')}" placeholder="HSN-001" dir="ltr">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.fieldCategory'))}</span>
                 <select name="categorySlug">
                   ${['jackets', 'tops', 'pants', 'shoes', 'accessories', 'more']
                     .map(
                       (slug) =>
-                        `<option value="${slug}"${p.categorySlug === slug ? ' selected' : ''}>${slug}</option>`
+                        `<option value="${slug}"${p.categorySlug === slug ? ' selected' : ''}>${escapeHtml(getLocalizedCategoryLabel(slug, slug, lang))}</option>`
                     )
                     .join('')}
                 </select>
               </label>
               <label class="pr-field">
-                <span>Sub-Category</span>
-                <input name="subCategory" value="${escapeHtml(p.subCategory || '')}" placeholder="e.g. Outerwear">
-              </label>
-              <label class="pr-field">
-                <span>Badge (Optional)</span>
-                <input name="badge" value="${escapeHtml(p.badge || '')}" placeholder="e.g. New Arrival">
+                <span>${escapeHtml(t('owner.fieldSubCategory'))}</span>
+                <input name="subCategory" value="${escapeHtml(p.subCategory || '')}" placeholder="Outerwear">
               </label>
             </div>
 
             <div class="pr-grid-3">
               <label class="pr-field">
-                <span>Selling Price (USD) *</span>
-                <input name="sellingPrice" type="number" step="0.01" min="0.01" required value="${p.sellingPrice || ''}">
+                <span>${escapeHtml(t('owner.fieldSelling'))}</span>
+                <input name="sellingPrice" type="number" step="0.01" min="0.01" required value="${p.sellingPrice || ''}" dir="ltr">
               </label>
               <label class="pr-field">
-                <span>Private Wholesale Cost (Owner Only)</span>
-                <input name="wholesaleCost" type="number" step="0.01" min="0" value="${p.wholesaleCost ?? ''}" placeholder="Private">
+                <span>${escapeHtml(t('owner.fieldWholesale'))}</span>
+                <input name="wholesaleCost" type="number" step="0.01" min="0" value="${p.wholesaleCost ?? ''}" placeholder="0.00" dir="ltr">
               </label>
               <label class="pr-field">
-                <span>Publication Status</span>
+                <span>${escapeHtml(t('owner.fieldPubStatus'))}</span>
                 <select name="publicationStatus">
-                  <option value="published"${p.publicationStatus === 'published' ? ' selected' : ''}>Published</option>
-                  <option value="draft"${p.publicationStatus === 'draft' ? ' selected' : ''}>Draft</option>
-                  <option value="archived"${p.publicationStatus === 'archived' ? ' selected' : ''}>Archived</option>
+                  <option value="published"${p.publicationStatus === 'published' ? ' selected' : ''}>${escapeHtml(t('owner.statusPublished'))}</option>
+                  <option value="draft"${p.publicationStatus === 'draft' ? ' selected' : ''}>${escapeHtml(t('owner.statusDraft'))}</option>
+                  <option value="archived"${p.publicationStatus === 'archived' ? ' selected' : ''}>${escapeHtml(t('owner.statusArchived'))}</option>
                 </select>
               </label>
             </div>
 
-            <label class="pr-check">
-              <input type="checkbox" name="isAvailable"${p.isAvailable !== false ? ' checked' : ''}>
-              <span>Available for customer purchase</span>
-            </label>
+            <div class="pr-grid-2">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.fieldBadge'))}</span>
+                <input name="badge" value="${escapeHtml(p.badge || '')}" placeholder="New Arrival">
+              </label>
+              <label class="pr-check">
+                <input type="checkbox" name="isAvailable"${p.isAvailable !== false ? ' checked' : ''}>
+                <span>${escapeHtml(t('owner.fieldAvailable'))}</span>
+              </label>
+            </div>
 
-            <label class="pr-field">
-              <span>Description</span>
-              <textarea name="description" rows="2">${escapeHtml(p.description || '')}</textarea>
-            </label>
+            <div class="pr-grid-3">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.fieldDescEn'))}</span>
+                <textarea name="description" rows="2" dir="ltr">${escapeHtml(p.description || '')}</textarea>
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.fieldDescAr'))}</span>
+                <textarea name="descriptionAr" rows="2" dir="rtl">${escapeHtml(p.descriptionAr || '')}</textarea>
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.fieldDescKu'))}</span>
+                <textarea name="descriptionKu" rows="2" dir="rtl">${escapeHtml(p.descriptionKu || '')}</textarea>
+              </label>
+            </div>
 
             <div class="pr-subbox">
               <div class="pr-subbox-head">
-                <strong>Product Photos (${this.editingImages.length})</strong>
+                <strong>${escapeHtml(t('owner.fieldPrimaryImg'))} (<span class="ltr-num">${this.editingImages.length}</span>)</strong>
                 <label class="pr-btn pr-btn--sec pr-upload-lbl">
-                  Upload Photo(s)
+                  ${escapeHtml(t('common.add'))}
                   <input id="op-image-file-input" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
                 </label>
               </div>
               <div class="pr-inline-add">
-                <input id="op-img-url-input" class="pr-input" type="url" placeholder="Or paste image URL (https://...)">
-                <button type="button" class="pr-btn pr-btn--sec" id="op-add-img-url">Add URL</button>
+                <input id="op-img-url-input" class="pr-input" type="url" placeholder="https://..." dir="ltr">
+                <button type="button" class="pr-btn pr-btn--sec" id="op-add-img-url">${escapeHtml(t('common.add'))}</button>
               </div>
               <div class="pr-img-strip">
                 ${this.editingImages
@@ -1159,8 +1269,8 @@ export class OwnerPortal {
                     (im, idx) => `
                   <div class="pr-img-chip">
                     <img src="${escapeHtml(im.url)}" alt="">
-                    <input type="text" data-op-img-color="${idx}" value="${escapeHtml(im.colorName)}" placeholder="Color tag">
-                    <button type="button" data-op-rem-img="${idx}" aria-label="Remove image">×</button>
+                    <input type="text" data-op-img-color="${idx}" value="${escapeHtml(im.colorName)}" placeholder="${escapeHtml(t('owner.colorPlaceholder'))}">
+                    <button type="button" data-op-rem-img="${idx}" aria-label="${escapeHtml(t('common.delete'))}">×</button>
                   </div>
                 `
                   )
@@ -1170,21 +1280,21 @@ export class OwnerPortal {
 
             <div class="pr-subbox">
               <div class="pr-subbox-head">
-                <strong>Size &amp; Color Variants (${this.editingVariants.length})</strong>
-                <button type="button" class="pr-btn pr-btn--sec" id="op-add-var-row">+ Add Variant</button>
+                <strong>${escapeHtml(t('owner.variantsTitle'))} (<span class="ltr-num">${this.editingVariants.length}</span>)</strong>
+                <button type="button" class="pr-btn pr-btn--sec" id="op-add-var-row">${escapeHtml(t('owner.addVariantRow'))}</button>
               </div>
               <div class="pr-var-list">
                 ${this.editingVariants
                   .map(
                     (v, idx) => `
                   <div class="pr-var-row">
-                    <input data-op-var-field="sizeLabel" data-op-var-idx="${idx}" value="${escapeHtml(v.sizeLabel)}" placeholder="Size">
-                    <input data-op-var-field="colorName" data-op-var-idx="${idx}" value="${escapeHtml(v.colorName)}" placeholder="Color">
+                    <input data-op-var-field="sizeLabel" data-op-var-idx="${idx}" value="${escapeHtml(v.sizeLabel)}" placeholder="${escapeHtml(t('owner.sizePlaceholder'))}">
+                    <input data-op-var-field="colorName" data-op-var-idx="${idx}" value="${escapeHtml(v.colorName)}" placeholder="${escapeHtml(t('owner.colorPlaceholder'))}">
                     <input data-op-var-field="colorHex" data-op-var-idx="${idx}" type="color" value="${escapeHtml(v.colorHex)}">
-                    <input data-op-var-field="stockQty" data-op-var-idx="${idx}" type="number" min="0" value="${v.stockQty}" placeholder="Qty">
+                    <input data-op-var-field="stockQty" data-op-var-idx="${idx}" type="number" min="0" value="${v.stockQty}" placeholder="${escapeHtml(t('owner.stockLabel'))}">
                     <label class="pr-check-sm">
                       <input data-op-var-field="isAvailable" data-op-var-idx="${idx}" type="checkbox"${v.isAvailable ? ' checked' : ''}>
-                      <span>On</span>
+                      <span>${escapeHtml(t('common.available'))}</span>
                     </label>
                     <button type="button" class="pr-btn pr-btn--ghost" data-op-rem-var="${idx}">×</button>
                   </div>
@@ -1195,7 +1305,7 @@ export class OwnerPortal {
             </div>
 
             <div class="pr-modal-foot">
-              <button type="submit" class="pr-btn pr-btn--pri">Save Product</button>
+              <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.saveProduct'))}</button>
             </div>
           </form>
         </div>
@@ -1204,6 +1314,7 @@ export class OwnerPortal {
   }
 
   private renderInventory(): string {
+    const lang = getLang();
     const rows: Array<{ product: OwnerProduct; variant: OwnerVariant }> = [];
     for (const p of this.products) {
       for (const v of p.variants) {
@@ -1217,25 +1328,31 @@ export class OwnerPortal {
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>Inventory &amp; Stock Control</h2>
-            <p>Adjust live quantities per size and color. Orders automatically deduct confirmed quantities.</p>
+            <h2>${escapeHtml(t('owner.inventoryTitle', { count: rows.length }))}</h2>
+            <p>${escapeHtml(t('owner.inventorySub'))}</p>
           </div>
           <div class="pr-filter-row">
-            <button type="button" class="pr-tab-sm${this.inventoryFilter === 'all' ? ' is-on' : ''}" data-op-inv-filter="all">All</button>
-            <button type="button" class="pr-tab-sm${this.inventoryFilter === 'low' ? ' is-on' : ''}" data-op-inv-filter="low">Low Stock</button>
-            <button type="button" class="pr-tab-sm${this.inventoryFilter === 'out' ? ' is-on' : ''}" data-op-inv-filter="out">Sold Out</button>
+            <button type="button" class="pr-tab-sm${this.inventoryFilter === 'all' ? ' is-on' : ''}" data-op-inv-filter="all">${escapeHtml(t('owner.filterAll'))}</button>
+            <button type="button" class="pr-tab-sm${this.inventoryFilter === 'low' ? ' is-on' : ''}" data-op-inv-filter="low">${escapeHtml(t('owner.filterLow'))}</button>
+            <button type="button" class="pr-tab-sm${this.inventoryFilter === 'out' ? ' is-on' : ''}" data-op-inv-filter="out">${escapeHtml(t('owner.filterOut'))}</button>
           </div>
         </div>
 
         <div class="pr-inv-list">
-          ${rows
-            .slice(0, 120)
-            .map(
-              ({ product, variant }) => `
+          ${
+            rows.length === 0
+              ? `<p class="pr-muted">${escapeHtml(t('owner.noVariantsMatch'))}</p>`
+              : rows
+                  .slice(0, 120)
+                  .map(({ product, variant }) => {
+                    const loc = getLocalizedProduct({ ...product, id: product.slug }, lang);
+                    const sz = getLocalizedSizeLabel(variant.sizeLabel, lang);
+                    const col = getLocalizedColorName(variant.colorName, lang);
+                    return `
             <div class="pr-inv-row">
               <div class="pr-inv-info">
-                <strong>${escapeHtml(product.name)}</strong>
-                <span>${escapeHtml(product.sku)} · Size ${escapeHtml(variant.sizeLabel)} · ${escapeHtml(variant.colorName)}</span>
+                <strong>${escapeHtml(loc.name)}</strong>
+                <span><span class="ltr-num">${escapeHtml(product.sku)}</span> · ${escapeHtml(t('owner.thSize'))}: ${escapeHtml(sz)} · ${escapeHtml(col)}</span>
               </div>
               <div class="pr-inv-controls">
                 <button type="button" class="pr-step-btn" data-op-var-id="${variant.id}" data-op-stock-cur="${variant.stockQty}" data-op-stock-delta="-1">−</button>
@@ -1243,68 +1360,70 @@ export class OwnerPortal {
                 <button type="button" class="pr-step-btn" data-op-var-id="${variant.id}" data-op-stock-cur="${variant.stockQty}" data-op-stock-delta="1">+</button>
                 <label class="pr-check-sm">
                   <input type="checkbox" data-op-var-avail-input="${variant.id}"${variant.isAvailable ? ' checked' : ''}>
-                  <span>Active</span>
+                  <span>${escapeHtml(t('owner.thAvail'))}</span>
                 </label>
-                <button type="button" class="pr-btn pr-btn--sec" data-op-save-var="${variant.id}">Save</button>
+                <button type="button" class="pr-btn pr-btn--sec" data-op-save-var="${variant.id}">${escapeHtml(t('common.save'))}</button>
               </div>
             </div>
-          `
-            )
-            .join('')}
+          `;
+                  })
+                  .join('')
+          }
         </div>
       </section>
     `;
   }
 
   private renderOrders(): string {
+    const lang = getLang();
     return `
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>Store Orders</h2>
-            <p>${this.orders.length} customer orders recorded for your shop.</p>
+            <h2>${escapeHtml(t('owner.ordersTitle', { count: this.orders.length }))}</h2>
+            <p>${escapeHtml(t('owner.ordersSub'))}</p>
           </div>
         </div>
 
         ${
           this.orders.length === 0
-            ? '<p class="pr-muted">No orders yet.</p>'
+            ? `<p class="pr-muted">${escapeHtml(t('owner.noOrdersYet'))}</p>`
             : `<div class="pr-order-list">${this.orders
                 .map((o) => {
-                  const profit =
-                    o.totalCost !== null ? o.totalAmount - o.totalCost : null;
+                  const profit = o.totalCost !== null ? o.totalAmount - o.totalCost : null;
                   return `
                   <article class="pr-order-card">
                     <div class="pr-order-top">
                       <div>
-                        <strong>#${escapeHtml(o.orderNumber)}</strong>
-                        <p class="pr-sub">${escapeHtml(o.baghdadTime)} · ${escapeHtml(o.customerFullName)} (${escapeHtml(o.customerPhone)})</p>
-                        <p class="pr-sub">${escapeHtml(o.governorate)}, ${escapeHtml(o.city)} — ${escapeHtml(o.address)}</p>
-                        ${o.notes ? `<p class="pr-sub">Note: ${escapeHtml(o.notes)}</p>` : ''}
+                        <strong class="ltr-num">#${escapeHtml(o.orderNumber)}</strong>
+                        <p class="pr-sub"><span class="ltr-num">${escapeHtml(o.baghdadTime)}</span> · ${escapeHtml(o.customerFullName)} (<span class="ltr-num">${escapeHtml(o.customerPhone)}</span>)</p>
+                        <p class="pr-sub">${escapeHtml(getLocalizedGovernorate(o.governorate, lang))}, ${escapeHtml(o.city)} — ${escapeHtml(o.address)}</p>
+                        ${o.notes ? `<p class="pr-sub">${escapeHtml(o.notes)}</p>` : ''}
                       </div>
                       <div class="pr-order-status-wrap">
                         <select data-op-order-status="${o.id}" class="pr-select">
                           ${['pending', 'confirmed', 'dispatched', 'delivered', 'cancelled']
                             .map(
                               (st) =>
-                                `<option value="${st}"${o.status === st ? ' selected' : ''}>${st}</option>`
+                                `<option value="${st}"${o.status === st ? ' selected' : ''}>${escapeHtml(getLocalizedOrderStatus(st, lang))}</option>`
                             )
                             .join('')}
                         </select>
                         <strong class="pr-num">${fmtMoney(o.totalAmount)}</strong>
                         ${
-                          profit !== null
-                            ? `<small class="pr-sub">Est. profit: ${fmtMoney(profit)}</small>`
+                          profit !== null && o.totalCost !== null
+                            ? `<small class="pr-sub ltr-num">${escapeHtml(t('owner.orderCostProfit', { cost: fmtRawNum(o.totalCost), profit: fmtRawNum(profit) }, lang))}</small>`
                             : ''
                         }
                       </div>
                     </div>
                     <ul class="pr-order-items">
                       ${o.items
-                        .map(
-                          (it) =>
-                            `<li>${it.quantity}× ${escapeHtml(it.productName)} (${escapeHtml(it.sizeLabel)} / ${escapeHtml(it.colorName)}) — <span class="pr-num">${fmtMoney(it.lineTotal)}</span></li>`
-                        )
+                        .map((it) => {
+                          const sz = getLocalizedSizeLabel(it.sizeLabel, lang);
+                          const col = getLocalizedColorName(it.colorName, lang);
+                          return `<li><span class="ltr-num">${it.quantity}×</span> ${escapeHtml(it.productName)} (${escapeHtml(sz)} / ${escapeHtml(col)}) — <span class="pr-num">${fmtMoney(it.lineTotal)}</span></li>`;
+                        })
                         .join('')}
                     </ul>
                   </article>
@@ -1317,27 +1436,28 @@ export class OwnerPortal {
   }
 
   private renderCustomers(): string {
+    const lang = getLang();
     return `
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>Customers</h2>
-            <p>${this.customers.length} customers who ordered from your storefront.</p>
+            <h2>${escapeHtml(t('owner.customersTitle', { count: this.customers.length }))}</h2>
+            <p>${escapeHtml(t('owner.customersSub'))}</p>
           </div>
         </div>
         ${
           this.customers.length === 0
-            ? '<p class="pr-muted">No customer records yet.</p>'
+            ? `<p class="pr-muted">${escapeHtml(t('owner.noCustomersYet'))}</p>`
             : `<div class="pr-list">${this.customers
                 .map(
                   (c) => `
               <div class="pr-row">
                 <div>
                   <strong>${escapeHtml(c.fullName)}</strong>
-                  <p class="pr-sub">${escapeHtml(c.phone)} · ${escapeHtml(c.governorate)}, ${escapeHtml(c.city)}</p>
+                  <p class="pr-sub"><span class="ltr-num">${escapeHtml(c.phone)}</span> · ${escapeHtml(getLocalizedGovernorate(c.governorate, lang))}, ${escapeHtml(c.city)}</p>
                 </div>
                 <div class="pr-row-right">
-                  <span class="pr-sub">${c.orderCount} orders</span>
+                  <span class="pr-sub">${escapeHtml(t('owner.thOrders'))}: <span class="ltr-num">${c.orderCount}</span></span>
                   <strong class="pr-num">${fmtMoney(c.totalSpent)}</strong>
                 </div>
               </div>
@@ -1350,119 +1470,127 @@ export class OwnerPortal {
   }
 
   private renderRunway(): string {
+    const lang = getLang();
+    const localizedProductOptions = this.products
+      .map((p) => {
+        const loc = getLocalizedProduct({ ...p, id: p.slug }, lang);
+        return `<option value="${p.id}">${escapeHtml(loc.name)}</option>`;
+      })
+      .join('');
+
     return `
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>Runway Models &amp; Virtual Garments</h2>
-            <p>Manage 6+ runway models, pin products onto looks, and register on-model, AI preview, or 3D GLB assets.</p>
+            <h2>${escapeHtml(t('owner.runwayTitle'))}</h2>
+            <p>${escapeHtml(t('owner.runwaySub'))}</p>
           </div>
         </div>
 
         <div class="pr-grid-2">
           <form id="op-runway-model-form" class="pr-panel-box pr-form">
-            <h3>Add Runway Model (${this.runwayModels.length} active)</h3>
+            <h3>${escapeHtml(t('owner.createModelTitle'))} (<span class="ltr-num">${this.runwayModels.length}</span>)</h3>
             <label class="pr-field">
-              <span>Look Name *</span>
+              <span>${escapeHtml(t('owner.modelName'))}</span>
               <input name="name" required placeholder="e.g. Evening Knitwear Edit">
             </label>
             <label class="pr-field">
-              <span>Subtitle</span>
+              <span>${escapeHtml(t('owner.modelSubtitle'))}</span>
               <input name="subtitle" placeholder="e.g. Model 07 · Studio">
             </label>
             <label class="pr-field">
-              <span>Model Image URL *</span>
+              <span>${escapeHtml(t('owner.modelImg'))}</span>
               <div class="pr-inline-add">
-                <input id="op-model-image-url" name="imageUrl" required placeholder="/uploads/... or https://...">
+                <input id="op-model-image-url" name="imageUrl" required placeholder="/uploads/... or https://..." dir="ltr">
                 <label class="pr-btn pr-btn--sec pr-upload-lbl">
-                  Upload
+                  ${escapeHtml(t('common.add'))}
                   <input id="op-model-file-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
                 </label>
               </div>
             </label>
-            <button type="submit" class="pr-btn pr-btn--pri">Add Model to Runway</button>
+            <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.saveModel'))}</button>
           </form>
 
           <form id="op-render-asset-form" class="pr-panel-box pr-form">
-            <h3>Register Garment Preview / 3D Asset</h3>
+            <h3>${escapeHtml(t('owner.renderAssetsTitle', { count: this.renderAssets.length }))}</h3>
             <label class="pr-field">
-              <span>Product</span>
+              <span>${escapeHtml(t('owner.assetProduct'))}</span>
               <select name="productId" required>
-                ${this.products
-                  .map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`)
-                  .join('')}
+                ${localizedProductOptions}
               </select>
             </label>
             <div class="pr-grid-2">
               <label class="pr-field">
-                <span>Model</span>
+                <span>${escapeHtml(t('owner.assetModel'))}</span>
                 <select name="runwayModelId">
                   ${this.runwayModels
                     .map(
                       (m) =>
-                        `<option value="${m.id}">Model ${escapeHtml(m.code)} · ${escapeHtml(m.name)}</option>`
+                        `<option value="${m.id}">${escapeHtml(m.code)} · ${escapeHtml(m.name)}</option>`
                     )
                     .join('')}
                 </select>
               </label>
               <label class="pr-field">
-                <span>Asset Type</span>
+                <span>${escapeHtml(t('owner.assetType'))}</span>
                 <select name="assetType">
-                  <option value="on_model_photo">On-Model Photo</option>
-                  <option value="ai_preview">AI Garment Preview</option>
-                  <option value="garment_flat">Flat Garment Photo</option>
-                  <option value="3d_glb">3D Garment (.glb)</option>
+                  <option value="on_model_photo">${escapeHtml(t('owner.typeOnModel'))}</option>
+                  <option value="ai_preview">${escapeHtml(t('owner.typeAiPreview'))}</option>
+                  <option value="garment_flat">${escapeHtml(t('owner.typeGarmentFlat'))}</option>
+                  <option value="3d_glb">${escapeHtml(t('owner.type3dGlb'))}</option>
                 </select>
               </label>
             </div>
             <label class="pr-field">
-              <span>Color Name</span>
+              <span>${escapeHtml(t('owner.assetColor'))}</span>
               <input name="colorName" placeholder="e.g. Warm Taupe">
             </label>
             <label class="pr-field">
-              <span>Render Asset URL *</span>
-              <input name="assetUrl" required placeholder="/assets/... or https://...">
+              <span>${escapeHtml(t('owner.assetUrl'))}</span>
+              <input name="assetUrl" required placeholder="/assets/... or https://..." dir="ltr">
             </label>
             <label class="pr-field">
-              <span>Caption</span>
-              <input name="caption" placeholder="Model wearing garment...">
+              <span>${escapeHtml(t('owner.assetCaption'))}</span>
+              <input name="caption" placeholder="...">
             </label>
-            <button type="submit" class="pr-btn pr-btn--pri">Save Render Asset</button>
+            <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.saveAsset'))}</button>
           </form>
         </div>
 
         <div class="pr-panel-box">
-          <h3>Active Runway Models (${this.runwayModels.length})</h3>
+          <h3>${escapeHtml(t('owner.managePins'))} (<span class="ltr-num">${this.runwayModels.length}</span>)</h3>
           <div class="pr-model-cards">
-            ${this.runwayModels
-              .map((m) => {
-                const pins = this.runwayPins.filter((p) => p.runwayModelId === m.id);
-                return `
+            ${
+              this.runwayModels.length === 0
+                ? `<p class="pr-muted">${escapeHtml(t('owner.noModelsYet'))}</p>`
+                : this.runwayModels
+                    .map((m) => {
+                      const pins = this.runwayPins.filter((p) => p.runwayModelId === m.id);
+                      return `
                 <div class="pr-model-card">
                   <img src="${escapeHtml(m.image640Url)}" alt="${escapeHtml(m.name)}">
                   <div class="pr-model-info">
-                    <strong>Model ${escapeHtml(m.code)} · ${escapeHtml(m.name)}</strong>
-                    <p class="pr-sub">${pins.length} garment pins mapped</p>
+                    <strong><span class="ltr-num">${escapeHtml(m.code)}</span> · ${escapeHtml(m.name)}</strong>
+                    <p class="pr-sub">${escapeHtml(t('owner.pinsCount', { count: pins.length }))}</p>
                     <div class="pr-pin-adder">
                       <select data-op-pin-product="${m.id}" class="pr-select">
-                        <option value="">Add product pin...</option>
-                        ${this.products
-                          .map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`)
-                          .join('')}
+                        <option value="">${escapeHtml(t('owner.addPinProduct'))}...</option>
+                        ${localizedProductOptions}
                       </select>
-                      <input type="number" min="10" max="90" value="50" data-op-pin-x="${m.id}" title="X %">
-                      <input type="number" min="10" max="90" value="45" data-op-pin-y="${m.id}" title="Y %">
-                      <button type="button" class="pr-btn pr-btn--sec" data-op-save-pins="${m.id}">Pin</button>
+                      <input type="number" min="10" max="90" value="50" data-op-pin-x="${m.id}" title="X %" dir="ltr">
+                      <input type="number" min="10" max="90" value="45" data-op-pin-y="${m.id}" title="Y %" dir="ltr">
+                      <button type="button" class="pr-btn pr-btn--sec" data-op-save-pins="${m.id}">${escapeHtml(t('owner.addPinBtn'))}</button>
                     </div>
                   </div>
                 </div>
               `;
-              })
-              .join('')}
+                    })
+                    .join('')
+            }
           </div>
           ${
             this.renderAssets.length
-              ? `<p class="pr-sub">${this.renderAssets.length} custom virtual fashion render asset(s) registered for this shop.</p>`
+              ? `<p class="pr-sub">${escapeHtml(t('owner.renderAssetsTitle', { count: this.renderAssets.length }))}</p>`
               : ''
           }
         </div>
@@ -1477,69 +1605,130 @@ export class OwnerPortal {
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>Storefront Branding &amp; Security</h2>
-            <p>Public storefront link: <code>/s/${escapeHtml(s.slug)}</code></p>
+            <h2>${escapeHtml(t('owner.settingsTitle'))}</h2>
+            <p>${escapeHtml(t('owner.settingsSub'))} · <code class="ltr-num">/s/${escapeHtml(s.slug)}</code></p>
           </div>
         </div>
 
         <div class="pr-grid-2">
           <form id="op-shop-form" class="pr-panel-box pr-form">
-            <h3>Branding &amp; Contact</h3>
+            <h3>${escapeHtml(t('owner.brandNamesHeading'))}</h3>
+            <div class="pr-grid-3">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.storeName'))}</span>
+                <input name="name" required value="${escapeHtml(s.name)}" dir="ltr">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.storeNameAr'))}</span>
+                <input name="arabicName" value="${escapeHtml(s.arabicName || '')}" dir="rtl">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.storeNameKu'))}</span>
+                <input name="kurdishName" value="${escapeHtml(s.kurdishName || '')}" dir="rtl">
+              </label>
+            </div>
+
+            <div class="pr-grid-3">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.heroTitleEn'))}</span>
+                <input name="heroTitle" value="${escapeHtml(s.heroTitle || '')}" dir="ltr">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.heroTitleAr'))}</span>
+                <input name="heroTitleAr" value="${escapeHtml(s.heroTitleAr || '')}" dir="rtl">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.heroTitleKu'))}</span>
+                <input name="heroTitleKu" value="${escapeHtml(s.heroTitleKu || '')}" dir="rtl">
+              </label>
+            </div>
+
+            <div class="pr-grid-3">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.taglineEn'))}</span>
+                <input name="tagline" value="${escapeHtml(s.tagline || '')}" dir="ltr">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.taglineAr'))}</span>
+                <input name="taglineAr" value="${escapeHtml(s.taglineAr || '')}" dir="rtl">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.taglineKu'))}</span>
+                <input name="taglineKu" value="${escapeHtml(s.taglineKu || '')}" dir="rtl">
+              </label>
+            </div>
+
+            <div class="pr-grid-3">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.heroSubEn'))}</span>
+                <textarea name="heroSubtitle" rows="2" dir="ltr">${escapeHtml(s.heroSubtitle || '')}</textarea>
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.heroSubAr'))}</span>
+                <textarea name="heroSubtitleAr" rows="2" dir="rtl">${escapeHtml(s.heroSubtitleAr || '')}</textarea>
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.heroSubKu'))}</span>
+                <textarea name="heroSubtitleKu" rows="2" dir="rtl">${escapeHtml(s.heroSubtitleKu || '')}</textarea>
+              </label>
+            </div>
+
+            <div class="pr-grid-3">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.locationEn'))}</span>
+                <input name="location" value="${escapeHtml(s.location || '')}" dir="ltr">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.locationAr'))}</span>
+                <input name="locationAr" value="${escapeHtml(s.locationAr || '')}" dir="rtl">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.locationKu'))}</span>
+                <input name="locationKu" value="${escapeHtml(s.locationKu || '')}" dir="rtl">
+              </label>
+            </div>
+
+            <div class="pr-grid-3">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.deliveryEn'))}</span>
+                <input name="deliveryNote" value="${escapeHtml(s.deliveryNote || '')}" dir="ltr">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.deliveryAr'))}</span>
+                <input name="deliveryNoteAr" value="${escapeHtml(s.deliveryNoteAr || '')}" dir="rtl">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.deliveryKu'))}</span>
+                <input name="deliveryNoteKu" value="${escapeHtml(s.deliveryNoteKu || '')}" dir="rtl">
+              </label>
+            </div>
+
             <label class="pr-field">
-              <span>Store Name</span>
-              <input name="name" required value="${escapeHtml(s.name)}">
+              <span>${escapeHtml(t('owner.phones'))}</span>
+              <input name="phones" value="${escapeHtml(s.phones.join(', '))}" dir="ltr">
             </label>
             <label class="pr-field">
-              <span>Arabic Name</span>
-              <input name="arabicName" value="${escapeHtml(s.arabicName)}">
+              <span>${escapeHtml(t('owner.whatsapp'))}</span>
+              <input name="whatsappNumber" value="${escapeHtml(s.whatsappNumber || '')}" dir="ltr">
             </label>
             <label class="pr-field">
-              <span>Tagline</span>
-              <input name="tagline" value="${escapeHtml(s.tagline)}">
+              <span>${escapeHtml(t('owner.orderEmail'))}</span>
+              <input name="orderEmail" type="email" value="${escapeHtml(s.orderEmail || '')}" dir="ltr">
             </label>
-            <label class="pr-field">
-              <span>Hero Headline</span>
-              <input name="heroTitle" value="${escapeHtml(s.heroTitle)}">
-            </label>
-            <label class="pr-field">
-              <span>Hero Description</span>
-              <textarea name="heroSubtitle" rows="2">${escapeHtml(s.heroSubtitle)}</textarea>
-            </label>
-            <label class="pr-field">
-              <span>Showroom Address</span>
-              <input name="location" value="${escapeHtml(s.location)}">
-            </label>
-            <label class="pr-field">
-              <span>Delivery Note</span>
-              <input name="deliveryNote" value="${escapeHtml(s.deliveryNote)}">
-            </label>
-            <label class="pr-field">
-              <span>Phone Numbers (comma-separated)</span>
-              <input name="phones" value="${escapeHtml(s.phones.join(', '))}">
-            </label>
-            <label class="pr-field">
-              <span>WhatsApp Number (digits only)</span>
-              <input name="whatsappNumber" value="${escapeHtml(s.whatsappNumber)}">
-            </label>
-            <label class="pr-field">
-              <span>Private Order Notification Email</span>
-              <input name="orderEmail" type="email" value="${escapeHtml(s.orderEmail)}">
-            </label>
-            <button type="submit" class="pr-btn pr-btn--pri">Save Storefront Settings</button>
+            <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.saveSettings'))}</button>
           </form>
 
           <form id="op-password-form" class="pr-panel-box pr-form">
-            <h3>Change Owner Password</h3>
-            <p class="pr-sub">Updating your password immediately revokes any older active login tokens.</p>
+            <h3>${escapeHtml(t('owner.securityTitle'))}</h3>
             <label class="pr-field">
-              <span>Current Password</span>
-              <input name="currentPassword" type="password" required>
+              <span>${escapeHtml(t('owner.currentPass'))}</span>
+              <input name="currentPassword" type="password" required dir="ltr">
             </label>
             <label class="pr-field">
-              <span>New Password (min 8 characters)</span>
-              <input name="newPassword" type="password" minlength="8" required>
+              <span>${escapeHtml(t('owner.newPass'))}</span>
+              <input name="newPassword" type="password" minlength="8" required dir="ltr">
             </label>
-            <button type="submit" class="pr-btn pr-btn--pri">Update Password</button>
+            <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.updatePass'))}</button>
           </form>
         </div>
       </section>
@@ -1548,7 +1737,7 @@ export class OwnerPortal {
 
   public render() {
     if (this.loading) {
-      this.root.innerHTML = `<div class="pr-loading"><p>Loading Shop Owner Workspace...</p></div>`;
+      this.root.innerHTML = `<div class="pr-loading"><p>${escapeHtml(t('portal.loading'))}</p></div>`;
       return;
     }
 
@@ -1558,13 +1747,13 @@ export class OwnerPortal {
     }
 
     const tabs: Array<{ id: OwnerTab; label: string }> = [
-      { id: 'overview', label: 'Overview' },
-      { id: 'products', label: 'Products' },
-      { id: 'inventory', label: 'Inventory' },
-      { id: 'orders', label: 'Orders' },
-      { id: 'customers', label: 'Customers' },
-      { id: 'runway', label: 'Look Studio' },
-      { id: 'settings', label: 'Storefront' }
+      { id: 'overview', label: t('owner.tabOverview') },
+      { id: 'products', label: t('owner.tabProducts') },
+      { id: 'inventory', label: t('owner.tabInventory') },
+      { id: 'orders', label: t('owner.tabOrders') },
+      { id: 'customers', label: t('owner.tabCustomers') },
+      { id: 'runway', label: t('owner.tabRunway') },
+      { id: 'settings', label: t('owner.tabSettings') }
     ];
 
     let bodyHtml = '';
@@ -1577,32 +1766,36 @@ export class OwnerPortal {
     else bodyHtml = this.renderSettings();
 
     const storePath = this.shop?.slug === 'haisen' ? '/' : `/s/${this.shop?.slug || 'haisen'}`;
+    const locStore = getLocalizedStoreInfo(
+      this.shop || { slug: this.owner.shopSlug, name: this.owner.shopName, arabicName: this.owner.shopArabicName }
+    );
 
     this.root.innerHTML = `
       <div class="pr-shell">
         <header class="pr-topbar">
           <div class="pr-brand-wrap">
-            <span class="pr-kicker">Shop Owner Workspace</span>
-            <strong>${escapeHtml(this.owner.shopName)}</strong>
-            <span class="pr-slug">/s/${escapeHtml(this.owner.shopSlug)}</span>
+            <span class="pr-kicker">${escapeHtml(t('owner.topbarLabel'))}</span>
+            <strong>${escapeHtml(locStore.displayTitle)}</strong>
+            <span class="pr-slug ltr-num">/s/${escapeHtml(this.owner.shopSlug)}</span>
           </div>
           <div class="pr-top-actions">
-            <button type="button" class="pr-btn pr-btn--sec" id="op-copy-link">Copy Link</button>
-            <button type="button" class="pr-btn pr-btn--sec" data-portal-nav="${escapeHtml(storePath)}">View Storefront</button>
-            <button type="button" class="pr-btn pr-btn--ghost" id="op-logout">Sign Out</button>
+            ${renderLanguageSwitcherHtml('lang-switch--portal')}
+            <button type="button" class="pr-btn pr-btn--sec" id="op-copy-link">${escapeHtml(storePath)}</button>
+            <button type="button" class="pr-btn pr-btn--sec" data-portal-nav="${escapeHtml(storePath)}">${escapeHtml(t('owner.viewStorefront'))}</button>
+            <button type="button" class="pr-btn pr-btn--ghost" id="op-logout">${escapeHtml(t('common.signOut'))}</button>
           </div>
         </header>
 
         <div class="pr-layout">
-          <nav class="pr-nav" aria-label="Shop owner sections">
+          <nav class="pr-nav" aria-label="${escapeHtml(t('owner.topbarLabel'))}">
             ${tabs
               .map(
-                (t) => `
+                (tab) => `
               <button
                 type="button"
-                class="pr-nav-btn${t.id === this.activeTab ? ' is-on' : ''}"
-                data-op-tab="${t.id}"
-              >${escapeHtml(t.label)}</button>
+                class="pr-nav-btn${tab.id === this.activeTab ? ' is-on' : ''}"
+                data-op-tab="${tab.id}"
+              >${escapeHtml(tab.label)}</button>
             `
               )
               .join('')}

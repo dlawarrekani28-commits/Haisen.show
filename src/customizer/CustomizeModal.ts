@@ -1,3 +1,11 @@
+import {
+  getLang,
+  getLocalizedColorName,
+  getLocalizedProduct,
+  getLocalizedSizeLabel,
+  getLocalizedStoreInfo,
+  subscribeLang
+} from '../i18n/index.ts';
 import { getLiveItemMap, getLiveStoreInfo, type LiveProduct } from '../store/tenantStore.ts';
 import type {
   CustomizerSlot,
@@ -21,6 +29,11 @@ import {
 
 type StudioTab = 'look' | 'jackets' | 'tops' | 'pants' | 'shoes' | 'accessories';
 type StageFrameMode = 'full' | 'upper' | 'lower';
+
+function czMsg(en: string, ar: string, ku: string): string {
+  const l = getLang();
+  return l === 'ar' ? ar : l === 'ku' ? ku : en;
+}
 
 const SLOT_ORDER: CustomizerSlot[] = [
   'jacket',
@@ -144,13 +157,24 @@ export class CustomizeModal {
     this.addOutfitBtn = document.getElementById('cz-add-outfit') as HTMLButtonElement | null;
 
     this.bindEvents();
+    subscribeLang(() => {
+      if (this.dialog?.open) {
+        this.renderAll();
+      }
+    });
   }
 
   public open(lookIndex: number) {
     if (!this.dialog) return;
     const profiles = getModelProfiles();
     if (!profiles.length) {
-      this.callbacks.onToast('No runway models configured for this store yet.');
+      this.callbacks.onToast(
+        czMsg(
+          'No runway models configured for this store yet.',
+          'لم يتم إعداد عارضي أزياء لهذا المتجر بعد.',
+          'هێشتا هیچ مۆدێلێک بۆ ئەم فرۆشگایە دانەنراوە.'
+        )
+      );
       return;
     }
 
@@ -160,10 +184,6 @@ export class CustomizeModal {
     this.focusedSlot = this.outfit.jacket ? 'jacket' : this.outfit.top ? 'top' : 'pants';
     this.activeTab = 'look';
     this.frameMode = 'full';
-
-    if (this.kickerEl) {
-      this.kickerEl.textContent = `${getLiveStoreInfo().name} Outfit Studio`;
-    }
 
     this.dialog.showModal();
     this.callbacks.onStateChange?.(true);
@@ -206,8 +226,13 @@ export class CustomizeModal {
       this.frameMode = 'full';
       this.renderAll();
       const activeProfile = profiles[this.modelIndex] || profiles[0];
+      const code = activeProfile?.code || '01';
       this.callbacks.onToast(
-        `Reset to Model ${activeProfile?.code || '01'} original look`
+        czMsg(
+          `Reset to Model ${code} original look`,
+          `تمت إعادة الإطلالة الأصلية للعارض ${code}`,
+          `گەڕێنرایەوە بۆ ستایلی بنەڕەتی مۆدێل ${code}`
+        )
       );
     });
 
@@ -342,7 +367,14 @@ export class CustomizeModal {
     if (!item || !slot) return;
 
     if (!findFirstAvailableVariant(item)) {
-      this.callbacks.onToast(`${item.name} is currently sold out.`);
+      const itemName = getLocalizedProduct(item).name;
+      this.callbacks.onToast(
+        czMsg(
+          `${itemName} is currently sold out.`,
+          `${itemName} نفد من المخزون حالياً.`,
+          `${itemName} لە ئێستادا لە کۆگا نەماوە.`
+        )
+      );
       return;
     }
 
@@ -407,15 +439,28 @@ export class CustomizeModal {
   private addSingleProduct(productId: string) {
     const item = getLiveItemMap().get(productId);
     if (!item) return;
+    const itemName = getLocalizedProduct(item).name;
     const match = findFirstAvailableVariant(item);
     if (!match) {
-      this.callbacks.onToast(`${item.name} is currently sold out.`);
+      this.callbacks.onToast(
+        czMsg(
+          `${itemName} is currently sold out.`,
+          `${itemName} نفد من المخزون حالياً.`,
+          `${itemName} لە ئێستادا لە کۆگا نەماوە.`
+        )
+      );
       return;
     }
     try {
       this.callbacks.onAddToBag([{ id: match.id, quantity: 1 }]);
     } catch {
-      this.callbacks.onToast('Could not add this item right now.');
+      this.callbacks.onToast(
+        czMsg(
+          'Could not add this item right now.',
+          'تعذرت إضافة هذه القطعة حالياً.',
+          'نەتوانرا ئەم پارچەیە ئێستا زیاد بکرێت.'
+        )
+      );
     }
   }
 
@@ -433,19 +478,32 @@ export class CustomizeModal {
       if (match) {
         entries.push({ id: match.id, quantity: 1 });
       } else {
-        unavailableNames.push(`${item.name} (${sel.size} · ${sel.color})`);
+        const locName = getLocalizedProduct(item).name;
+        const locColor = getLocalizedColorName(sel.color);
+        const locSize = getLocalizedSizeLabel(sel.size);
+        unavailableNames.push(`${locName} (${locSize} · ${locColor})`);
       }
     }
 
     if (unavailableNames.length > 0) {
       this.callbacks.onToast(
-        `Sold out variant selected: ${unavailableNames[0]}. Pick an in-stock size or color.`
+        czMsg(
+          `Sold out variant selected: ${unavailableNames[0]}. Pick an in-stock size or color.`,
+          `تم اختيار خيار نافد: ${unavailableNames[0]}. اختر مقاساً أو لوناً متوفراً.`,
+          `جۆرێکی نەماو هەڵبژێردراوە: ${unavailableNames[0]}. قەبارە یان ڕەنگێکی بەردەست هەڵبژێرە.`
+        )
       );
       return;
     }
 
     if (!entries.length) {
-      this.callbacks.onToast('Select at least one garment before adding to bag.');
+      this.callbacks.onToast(
+        czMsg(
+          'Select at least one garment before adding to bag.',
+          'اختر قطعة واحدة على الأقل قبل الإضافة للحقيبة.',
+          'پێش زیادکردن بۆ جانتا بەلایەنی کەم پارچەیەک هەڵبژێرە.'
+        )
+      );
       return;
     }
 
@@ -454,11 +512,18 @@ export class CustomizeModal {
       this.close();
       this.callbacks.onOpenBag();
     } catch {
-      this.callbacks.onToast('Please verify available sizes and colors for your outfit.');
+      this.callbacks.onToast(
+        czMsg(
+          'Please verify available sizes and colors for your outfit.',
+          'يرجى التحقق من المقاسات والألوان المتاحة لإطلالتك.',
+          'تکایە دڵنیابە لە قەبارە و ڕەنگە بەردەستەکانی ستایلەکەت.'
+        )
+      );
     }
   }
 
   private renderAll() {
+    this.renderChrome();
     this.renderModelHeader();
     this.renderStage();
     this.updateFrameButtons();
@@ -466,6 +531,31 @@ export class CustomizeModal {
     this.renderInspector();
     this.renderList();
     this.renderFooter();
+  }
+
+  private renderChrome() {
+    const locStore = getLocalizedStoreInfo(getLiveStoreInfo());
+    if (this.kickerEl) {
+      this.kickerEl.textContent = czMsg(
+        `${locStore.name} Outfit Studio`,
+        `استوديو ${locStore.name} لتخصيص الإطلالة`,
+        `ستۆدیۆی ڕێکخستنی ${locStore.name}`
+      );
+    }
+    if (this.resetBtn) {
+      this.resetBtn.textContent = czMsg('Reset Look', 'إعادة الضبط', 'سەرلەنوێ دانان');
+    }
+    if (this.closeBtn) {
+      this.closeBtn.setAttribute('aria-label', czMsg('Close outfit customizer', 'إغلاق استوديو التخصيص', 'داخستنی ستۆدیۆی دەستکاریکردن'));
+    }
+    if (this.dialog) {
+      const fFull = this.dialog.querySelector('[data-cz-frame="full"]');
+      const fUpper = this.dialog.querySelector('[data-cz-frame="upper"]');
+      const fLower = this.dialog.querySelector('[data-cz-frame="lower"]');
+      if (fFull) fFull.textContent = czMsg('Full Look', 'كامل الإطلالة', 'تەواوی ستایل');
+      if (fUpper) fUpper.textContent = czMsg('Upper Body', 'الجزء العلوي', 'بەشی سەرەوە');
+      if (fLower) fLower.textContent = czMsg('Trousers & Shoes', 'البنطال والحذاء', 'پانتۆڵ و پێڵاو');
+    }
   }
 
   private renderModelHeader() {
@@ -478,10 +568,18 @@ export class CustomizeModal {
       this.modelThumbEl.alt = profile.name;
     }
     if (this.modelTitleEl) {
-      this.modelTitleEl.textContent = `Model ${profile.code} · ${profile.name}`;
+      this.modelTitleEl.textContent = czMsg(
+        `Model ${profile.code} · ${profile.name}`,
+        `العارض ${profile.code} · ${profile.name}`,
+        `مۆدێلی ${profile.code} · ${profile.name}`
+      );
     }
     if (this.modelMetaEl) {
-      this.modelMetaEl.textContent = `${profile.subtitle} · Studio Photography`;
+      this.modelMetaEl.textContent = czMsg(
+        `${profile.subtitle} · Studio Photography`,
+        `${profile.subtitle} · تصوير استوديو`,
+        `${profile.subtitle} · وێنەی ستۆدیۆ`
+      );
     }
 
     if (this.modelSwitchEl) {
@@ -493,7 +591,7 @@ export class CustomizeModal {
             class="cz-model-btn${m.index === this.modelIndex ? ' is-on' : ''}"
             data-cz-model="${m.index}"
             aria-pressed="${m.index === this.modelIndex ? 'true' : 'false'}"
-            title="Switch to Model ${escapeHtml(m.code)}: ${escapeHtml(m.name)}"
+            title="${escapeHtml(czMsg(`Switch to Model ${m.code}: ${m.name}`, `التبديل إلى العارض ${m.code}: ${m.name}`, `گۆڕین بۆ مۆدێل ${m.code}: ${m.name}`))}"
           >${escapeHtml(m.code)}</button>
         `
         )
@@ -523,22 +621,25 @@ export class CustomizeModal {
         this.pendingTrayEl.hidden = false;
         const first = resolved.pendingPieces[0];
         const extraCount = resolved.pendingPieces.length - 1;
+        const refLabel = czMsg('Selected Product Reference', 'مرجع القطعة المختارة', 'سەرچاوەی پارچەی هەڵبژێردراو');
+        const moreLabel = czMsg(`+${extraCount} more`, `+${extraCount} أخرى`, `+${extraCount} زیاتر`);
+        const sizeLabel = czMsg(`Size ${first.size}`, `مقاس ${first.size}`, `قەبارە ${first.size}`);
         this.pendingTrayEl.innerHTML = `
           <div class="cz-pending-card">
             <img src="${escapeHtml(first.imageUrl)}" alt="${escapeHtml(first.name)}" referrerpolicy="no-referrer">
             <div class="cz-pending-copy">
               <div class="cz-pending-top">
-                <span>Selected Product Reference</span>
+                <span>${escapeHtml(refLabel)}</span>
                 ${
                   extraCount > 0
-                    ? `<span>+${extraCount} more</span>`
+                    ? `<span>${escapeHtml(moreLabel)}</span>`
                     : ''
                 }
               </div>
               <strong>${escapeHtml(first.name)}</strong>
               <span class="cz-pending-variant">
                 <span class="cz-inline-dot" style="background-color:${escapeHtml(first.colorHex)}"></span>
-                ${escapeHtml(first.color)} · Size ${escapeHtml(first.size)}
+                ${escapeHtml(first.color)} · ${escapeHtml(sizeLabel)}
               </span>
               <p>${escapeHtml(first.reason)}</p>
             </div>
@@ -564,12 +665,12 @@ export class CustomizeModal {
   private renderTabs() {
     if (!this.tabsEl) return;
     const tabs: Array<{ id: StudioTab; label: string }> = [
-      { id: 'look', label: 'Active Look' },
-      { id: 'jackets', label: 'Jackets' },
-      { id: 'tops', label: 'Tops' },
-      { id: 'pants', label: 'Pants' },
-      { id: 'shoes', label: 'Shoes' },
-      { id: 'accessories', label: 'Accessories' }
+      { id: 'look', label: czMsg('Active Look', 'الإطلالة الحالية', 'ستایلی ئێستا') },
+      { id: 'jackets', label: czMsg('Jackets', 'الجاكيتات', 'چاکەت') },
+      { id: 'tops', label: czMsg('Tops', 'القطع العلوية', 'بلوز و کراس') },
+      { id: 'pants', label: czMsg('Pants', 'البناطيل', 'پانتۆڵ') },
+      { id: 'shoes', label: czMsg('Shoes', 'الأحذية', 'پێڵاو') },
+      { id: 'accessories', label: czMsg('Accessories', 'الإكسسوارات', 'ئیکسسوارات') }
     ];
     this.tabsEl.innerHTML = tabs
       .map(
@@ -592,7 +693,7 @@ export class CustomizeModal {
     if (!sel) {
       this.inspectorEl.innerHTML = `
         <div class="cz-insp-empty">
-          <p>Choose a garment below to customize product, color, and size.</p>
+          <p>${escapeHtml(czMsg('Choose a garment below to customize product, color, and size.', 'اختر قطعة أدناه لتخصيص المنتج واللون والمقاس.', 'پارچەیەکی خوارەوە هەڵبژێرە بۆ گۆڕینی بەرهەم، ڕەنگ و قەبارە.'))}</p>
         </div>
       `;
       return;
@@ -601,21 +702,26 @@ export class CustomizeModal {
     const item = getLiveItemMap().get(sel.productId);
     if (!item) return;
 
+    const locProd = getLocalizedProduct(item);
+    const locSelColor = getLocalizedColorName(sel.color);
+    const locSelSize = getLocalizedSizeLabel(sel.size);
     const slotLabel = getWearableSlotLabel(this.focusedSlot);
     const canRemove = REMOVABLE_SLOTS.has(this.focusedSlot);
     const flatImg = getGarmentFlatImage(item.id, item.image);
     const activeMatch = findVariant(item, sel.size, sel.color);
     const stockNote = activeMatch
       ? activeMatch.stockQty <= 3
-        ? `Only ${activeMatch.stockQty} left`
-        : 'In Stock'
-      : 'Sold Out';
+        ? czMsg(`Only ${activeMatch.stockQty} left`, `متبقي ${activeMatch.stockQty} فقط`, `تەنها ${activeMatch.stockQty} ماوە`)
+        : czMsg('In Stock', 'متوفر', 'بەردەستە')
+      : czMsg('Sold Out', 'نفد', 'نەماوە');
 
     const colorsHtml = item.colors
       .map((c) => {
         const hasAnyForColor = item.variants.some(
           (v) => isVariantInStock(v) && v.o[1] === c.name
         );
+        const cLabel = getLocalizedColorName(c.name);
+        const soldOutSuffix = czMsg(' (Sold Out)', ' (نفد)', ' (نەماوە)');
         return `
         <button
           type="button"
@@ -623,10 +729,10 @@ export class CustomizeModal {
           data-cz-slot="${this.focusedSlot}"
           data-cz-color="${escapeHtml(c.name)}"
           aria-pressed="${c.name === sel.color ? 'true' : 'false'}"
-          title="${escapeHtml(c.name)}${!hasAnyForColor ? ' (Sold Out)' : ''}"
+          title="${escapeHtml(cLabel)}${!hasAnyForColor ? escapeHtml(soldOutSuffix) : ''}"
         >
           <span class="cz-swatch-dot" style="background-color:${escapeHtml(c.hex)}"></span>
-          <span class="cz-swatch-name">${escapeHtml(c.name)}</span>
+          <span class="cz-swatch-name">${escapeHtml(cLabel)}</span>
         </button>
       `;
       })
@@ -635,6 +741,7 @@ export class CustomizeModal {
     const sizesHtml = item.sizes
       .map((sz) => {
         const avail = Boolean(findVariant(item, sz, sel.color));
+        const szLabel = getLocalizedSizeLabel(sz);
         return `
         <button
           type="button"
@@ -642,8 +749,8 @@ export class CustomizeModal {
           data-cz-slot="${this.focusedSlot}"
           data-cz-size="${escapeHtml(sz)}"
           aria-pressed="${sz === sel.size ? 'true' : 'false'}"
-          title="${!avail ? 'Sold out in ' + escapeHtml(sel.color) : escapeHtml(sz)}"
-        >${escapeHtml(sz)}</button>
+          title="${!avail ? escapeHtml(czMsg(`Sold out in ${locSelColor}`, `نفد في لون ${locSelColor}`, `لە ڕەنگی ${locSelColor} نەماوە`)) : escapeHtml(szLabel)}"
+        >${escapeHtml(szLabel)}</button>
       `;
       })
       .join('');
@@ -651,28 +758,28 @@ export class CustomizeModal {
     this.inspectorEl.innerHTML = `
       <div class="cz-insp-card">
         <div class="cz-insp-top">
-          <img class="cz-insp-img" src="${escapeHtml(flatImg)}" alt="${escapeHtml(item.name)}" referrerpolicy="no-referrer">
+          <img class="cz-insp-img" src="${escapeHtml(flatImg)}" alt="${escapeHtml(locProd.name)}" referrerpolicy="no-referrer">
           <div class="cz-insp-info">
             <div class="cz-insp-slot-row">
-              <span>${escapeHtml(slotLabel)} · ${escapeHtml(item.sku)}</span>
+              <span>${escapeHtml(slotLabel)} · <span class="ltr-num">${escapeHtml(item.sku)}</span></span>
             </div>
-            <h3 class="cz-insp-title">${escapeHtml(item.name)}</h3>
-            <p class="cz-insp-price">${formatMoney(item.price)} <span class="cz-stock-tag${!activeMatch ? ' is-out' : ''}">· ${escapeHtml(stockNote)}</span></p>
+            <h3 class="cz-insp-title">${escapeHtml(locProd.name)}</h3>
+            <p class="cz-insp-price"><span class="ltr-num">${formatMoney(item.price)}</span> <span class="cz-stock-tag${!activeMatch ? ' is-out' : ''}">· ${escapeHtml(stockNote)}</span></p>
           </div>
         </div>
 
         <div class="cz-insp-group">
           <div class="cz-insp-label-row">
-            <span>Color</span>
-            <strong>${escapeHtml(sel.color)}</strong>
+            <span>${escapeHtml(czMsg('Color', 'اللون', 'ڕەنگ'))}</span>
+            <strong>${escapeHtml(locSelColor)}</strong>
           </div>
           <div class="cz-swatches">${colorsHtml}</div>
         </div>
 
         <div class="cz-insp-group">
           <div class="cz-insp-label-row">
-            <span>Size</span>
-            <strong>${escapeHtml(sel.size)}</strong>
+            <span>${escapeHtml(czMsg('Size', 'المقاس', 'قەبارە'))}</span>
+            <strong>${escapeHtml(locSelSize)}</strong>
           </div>
           <div class="cz-sizes">${sizesHtml}</div>
         </div>
@@ -682,10 +789,10 @@ export class CustomizeModal {
             type="button"
             class="cz-btn-outline"
             data-cz-browse-slot="${this.focusedSlot}"
-          >Change ${escapeHtml(slotLabel)}</button>
+          >${escapeHtml(czMsg(`Change ${slotLabel}`, `تغيير ${slotLabel}`, `گۆڕینی ${slotLabel}`))}</button>
           ${
             canRemove
-              ? `<button type="button" class="cz-btn-ghost" data-cz-remove-slot="${this.focusedSlot}">Remove</button>`
+              ? `<button type="button" class="cz-btn-ghost" data-cz-remove-slot="${this.focusedSlot}">${escapeHtml(czMsg('Remove', 'إزالة', 'لابردن'))}</button>`
               : ''
           }
         </div>
@@ -714,14 +821,16 @@ export class CustomizeModal {
             const qItem = itemMap.get(quickJacket.productId);
             const qImg = quickJacket.garmentImageUrl || qItem?.image || '';
             if (qItem && findFirstAvailableVariant(qItem)) {
+              const qName = getLocalizedProduct(qItem).name;
+              const qCol = getLocalizedColorName(quickJacket.colorName);
               return `
                 <div class="cz-look-row cz-look-try-row">
                   <div class="cz-look-try-left">
-                    <img class="cz-look-thumb" src="${escapeHtml(qImg)}" alt="${escapeHtml(qItem.name)}" referrerpolicy="no-referrer">
+                    <img class="cz-look-thumb" src="${escapeHtml(qImg)}" alt="${escapeHtml(qName)}" referrerpolicy="no-referrer">
                     <div class="cz-look-meta">
-                      <span class="cz-look-slot">Outerwear · On-Model Photo Ready</span>
-                      <span class="cz-look-name">${escapeHtml(qItem.name)}</span>
-                      <span class="cz-look-variant">${escapeHtml(quickJacket.colorName)} · ${formatMoney(qItem.price)}</span>
+                      <span class="cz-look-slot">${escapeHtml(czMsg('Outerwear · On-Model Photo Ready', 'جاكيت · صورة على العارض جاهزة', 'چاکەت · وێنەی سەر مۆدێل ئامادەیە'))}</span>
+                      <span class="cz-look-name">${escapeHtml(qName)}</span>
+                      <span class="cz-look-variant">${escapeHtml(qCol)} · <span class="ltr-num">${formatMoney(qItem.price)}</span></span>
                     </div>
                   </div>
                   <div class="cz-look-try-actions">
@@ -730,8 +839,8 @@ export class CustomizeModal {
                       class="cz-btn-solid-sm"
                       data-cz-quick-try="${escapeHtml(quickJacket.productId)}"
                       data-cz-quick-color="${escapeHtml(quickJacket.colorName)}"
-                    >Wear Jacket</button>
-                    <button type="button" class="cz-btn-outline" data-cz-browse-slot="jacket">All</button>
+                    >${escapeHtml(czMsg('Wear Jacket', 'جرّب الجاكيت', 'چاکەت لەبەربکە'))}</button>
+                    <button type="button" class="cz-btn-outline" data-cz-browse-slot="jacket">${escapeHtml(czMsg('All', 'الكل', 'هەمووی'))}</button>
                   </div>
                 </div>
               `;
@@ -742,34 +851,39 @@ export class CustomizeModal {
             <div class="cz-look-row is-empty">
               <div class="cz-look-empty-copy">
                 <span class="cz-look-slot">${escapeHtml(label)}</span>
-                <span class="cz-look-none">None selected</span>
+                <span class="cz-look-none">${escapeHtml(czMsg('None selected', 'غير محدد', 'هەڵنەبژێردراوە'))}</span>
               </div>
-              <button type="button" class="cz-btn-outline" data-cz-browse-slot="${slot}">Add</button>
+              <button type="button" class="cz-btn-outline" data-cz-browse-slot="${slot}">${escapeHtml(czMsg('Add', 'إضافة', 'زیادکردن'))}</button>
             </div>
           `;
         }
 
         const item = itemMap.get(sel.productId);
         if (!item) return '';
+        const locName = getLocalizedProduct(item).name;
+        const locColor = getLocalizedColorName(sel.color);
+        const locSize = getLocalizedSizeLabel(sel.size);
         const isFocused = this.focusedSlot === slot;
         const flatImg = getGarmentFlatImage(item.id, item.image);
         const activeHex =
           item.colors.find((c) => c.name === sel.color)?.hex || item.colors[0]?.hex || '#333';
         const avail = Boolean(findVariant(item, sel.size, sel.color));
+        const soldTag = czMsg(' · Sold Out Variant', ' · خيار غير متوفر', ' · جۆر نەماوە');
+        const sizePrefix = czMsg(`Size ${locSize}`, `مقاس ${locSize}`, `قەبارە ${locSize}`);
 
         return `
           <div class="cz-look-row${isFocused ? ' is-focused' : ''}">
             <button type="button" class="cz-look-hit" data-cz-focus-slot="${slot}">
-              <img class="cz-look-thumb" src="${escapeHtml(flatImg)}" alt="${escapeHtml(item.name)}" referrerpolicy="no-referrer">
+              <img class="cz-look-thumb" src="${escapeHtml(flatImg)}" alt="${escapeHtml(locName)}" referrerpolicy="no-referrer">
               <span class="cz-look-meta">
-                <span class="cz-look-slot">${escapeHtml(label)}${!avail ? ' · Sold Out Variant' : ''}</span>
-                <span class="cz-look-name">${escapeHtml(item.name)}</span>
+                <span class="cz-look-slot">${escapeHtml(label)}${!avail ? escapeHtml(soldTag) : ''}</span>
+                <span class="cz-look-name">${escapeHtml(locName)}</span>
                 <span class="cz-look-variant">
                   <span class="cz-inline-dot" style="background-color:${escapeHtml(activeHex)}"></span>
-                  ${escapeHtml(sel.color)} · Size ${escapeHtml(sel.size)}
+                  ${escapeHtml(locColor)} · ${escapeHtml(sizePrefix)}
                 </span>
               </span>
-              <span class="cz-look-price">${formatMoney(item.price)}</span>
+              <span class="cz-look-price ltr-num">${formatMoney(item.price)}</span>
             </button>
           </div>
         `;
@@ -781,8 +895,8 @@ export class CustomizeModal {
         <div class="cz-look-list">
           ${rows}
           <div class="cz-look-add-acc">
-            <span>Style sunglasses, watches, belts, bags, headwear, or scarves</span>
-            <button type="button" class="cz-btn-outline" data-cz-tab="accessories">Browse</button>
+            <span>${escapeHtml(czMsg('Style sunglasses, watches, belts, bags, headwear, or scarves', 'أضف النظارات الشمسية، الساعات، الأحزمة، الحقائب، القبعات أو الأوشحة', 'چاویلکە، کاتژمێر، قایش، جانتا، کڵاو یان ملپێچ زیاد بکە'))}</span>
+            <button type="button" class="cz-btn-outline" data-cz-tab="accessories">${escapeHtml(czMsg('Browse', 'تصفح', 'گەڕان'))}</button>
           </div>
         </div>
       `;
@@ -796,6 +910,7 @@ export class CustomizeModal {
     const cardsHtml = wearableItems
       .map((item) => {
         const slot = getSlotForProduct(item.id)!;
+        const loc = getLocalizedProduct(item);
         const wornInSlot = this.outfit[slot];
         const isWorn = Boolean(wornInSlot && wornInSlot.productId === item.id);
         const hasModelPhoto = hasAnyOnModelPhotoForModel(this.modelIndex, item.id);
@@ -805,29 +920,29 @@ export class CustomizeModal {
         const swatches = item.colors
           .map(
             (c) =>
-              `<span class="cz-mini-dot" style="background-color:${escapeHtml(c.hex)}" title="${escapeHtml(c.name)}"></span>`
+              `<span class="cz-mini-dot" style="background-color:${escapeHtml(c.hex)}" title="${escapeHtml(getLocalizedColorName(c.name))}"></span>`
           )
           .join('');
+
+        const subTag = !inStock
+          ? czMsg('Sold Out', 'نفد', 'نەماوە')
+          : isWorn
+          ? czMsg('Selected on Look', 'مختار بالإطلالة', 'هەڵبژێردراوە')
+          : hasModelPhoto
+          ? czMsg('On-Model Photo', 'صورة على العارض', 'وێنەی سەر مۆدێل')
+          : loc.subCategory;
 
         return `
           <div class="cz-prod-card${isWorn ? ' is-worn' : ''}${!inStock ? ' is-soldout' : ''}">
             <button type="button" class="cz-prod-select" data-cz-equip="${escapeHtml(item.id)}"${!inStock ? ' disabled' : ''}>
               <div class="cz-prod-img-wrap">
-                <img src="${escapeHtml(flatImg)}" alt="${escapeHtml(item.name)}" loading="lazy" referrerpolicy="no-referrer">
+                <img src="${escapeHtml(flatImg)}" alt="${escapeHtml(loc.name)}" loading="lazy" referrerpolicy="no-referrer">
               </div>
               <div class="cz-prod-body">
-                <span class="cz-prod-sub">${escapeHtml(
-                  !inStock
-                    ? 'Sold Out'
-                    : isWorn
-                    ? 'Selected on Look'
-                    : hasModelPhoto
-                    ? 'On-Model Photo'
-                    : item.subCategory
-                )}</span>
-                <span class="cz-prod-name">${escapeHtml(item.name)}</span>
+                <span class="cz-prod-sub">${escapeHtml(subTag)}</span>
+                <span class="cz-prod-name">${escapeHtml(loc.name)}</span>
                 <div class="cz-prod-bottom">
-                  <span class="cz-prod-price">${formatMoney(item.price)}</span>
+                  <span class="cz-prod-price ltr-num">${formatMoney(item.price)}</span>
                   <span class="cz-mini-dots">${swatches}</span>
                 </div>
               </div>
@@ -842,25 +957,27 @@ export class CustomizeModal {
       nonWearableHtml = `
         <div class="cz-non3d-block">
           <div class="cz-non3d-head">
-            <h4>Catalog Pieces Without On-Model Layer</h4>
-            <p>Pocket accessories and socks cannot be worn visibly on-model and can be added individually.</p>
+            <h4>${escapeHtml(czMsg('Catalog Pieces Without On-Model Layer', 'قطع بدون صورة ارتداء على العارض', 'پارچەکانی کەتەلۆگ بەبێ وێنەی سەر مۆدێل'))}</h4>
+            <p>${escapeHtml(czMsg('Pocket accessories and socks cannot be worn visibly on-model and can be added individually.', 'إكسسوارات الجيب والجوارب لا تظهر على العارض ويمكن إضافتها بشكل فردي.', 'ئیکسسواراتی گیرفان و گۆرەوی لەسەر مۆدێل دەرناکەون و دەتوانرێت بە جیا زیاد بکرێن.'))}</p>
           </div>
           <div class="cz-non3d-grid">
             ${nonWearableItems
               .map((item) => {
+                const loc = getLocalizedProduct(item);
                 const reason =
-                  getNonWearableReason(item.id) || 'No exterior on-model photo available.';
+                  getNonWearableReason(item.id) ||
+                  czMsg('No exterior on-model photo available.', 'لا تتوفر صورة خارجية على العارض.', 'وێنەی دەرەکی سەر مۆدێل نییە.');
                 const inStock = Boolean(findFirstAvailableVariant(item));
                 return `
                   <div class="cz-non3d-card">
-                    <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy" referrerpolicy="no-referrer">
+                    <img src="${escapeHtml(item.image)}" alt="${escapeHtml(loc.name)}" loading="lazy" referrerpolicy="no-referrer">
                     <div class="cz-non3d-info">
-                      <span class="cz-non3d-type">No On-Model Asset</span>
-                      <span class="cz-prod-name">${escapeHtml(item.name)}</span>
+                      <span class="cz-non3d-type">${escapeHtml(czMsg('No On-Model Asset', 'صورة منتج فقط', 'بەبێ وێنەی سەر مۆدێل'))}</span>
+                      <span class="cz-prod-name">${escapeHtml(loc.name)}</span>
                       <p class="cz-non3d-reason">${escapeHtml(reason)}</p>
                       <div class="cz-non3d-foot">
-                        <span class="cz-prod-price">${formatMoney(item.price)}</span>
-                        <button type="button" class="cz-btn-outline" data-cz-single-add="${escapeHtml(item.id)}"${!inStock ? ' disabled' : ''}>${inStock ? 'Add to Bag' : 'Sold Out'}</button>
+                        <span class="cz-prod-price ltr-num">${formatMoney(item.price)}</span>
+                        <button type="button" class="cz-btn-outline" data-cz-single-add="${escapeHtml(item.id)}"${!inStock ? ' disabled' : ''}>${escapeHtml(inStock ? czMsg('Add to Bag', 'أضف للحقيبة', 'زیادکردن بۆ جانتا') : czMsg('Sold Out', 'نفد', 'نەماوە'))}</button>
                       </div>
                     </div>
                   </div>
@@ -894,7 +1011,11 @@ export class CustomizeModal {
     }
 
     if (this.countEl) {
-      this.countEl.textContent = `${count} ${count === 1 ? 'piece' : 'pieces'} styled`;
+      this.countEl.textContent = czMsg(
+        `${count} ${count === 1 ? 'piece' : 'pieces'} styled`,
+        `تم تنسيق ${count} ${count === 1 ? 'قطعة' : 'قطع'}`,
+        `${count} پارچە ڕێکخرا`
+      );
     }
     if (this.totalEl) {
       this.totalEl.textContent = formatMoney(total);
@@ -903,8 +1024,8 @@ export class CustomizeModal {
       this.addOutfitBtn.disabled = count === 0 || !allAvailable;
       this.addOutfitBtn.textContent =
         count > 0 && !allAvailable
-          ? 'Select In-Stock Variants to Add'
-          : 'Add Customized Outfit to Bag';
+          ? czMsg('Select In-Stock Variants to Add', 'اختر المقاسات المتوفرة للإضافة', 'قەبارە و ڕەنگی بەردەست هەڵبژێرە')
+          : czMsg('Add Customized Outfit to Bag', 'أضف الإطلالة المخصّصة للحقيبة', 'ستایلە دەستکاریکراوەکە بخە ناو جانتا');
     }
   }
 }

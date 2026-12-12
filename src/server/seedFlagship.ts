@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   garmentRenderAssets,
@@ -11,6 +11,10 @@ import {
   shops
 } from '../db/schema.ts';
 import { CATEGORIES, ITEMS, LOOKS, STORE_INFO } from '../catalog.js';
+import {
+  FLAGSHIP_STORE_TEXT,
+  PRODUCT_TRANSLATIONS
+} from '../i18n/catalogTranslations.ts';
 
 let seededFlag = false;
 let inflightSeed: Promise<void> | null = null;
@@ -40,6 +44,57 @@ interface RawLook {
   pins: Array<{ num: number; productId: string; x: number; y: number }>;
 }
 
+async function backfillFlagshipTranslations(shopId: number): Promise<void> {
+  const [shop] = await db.select().from(shops).where(eq(shops.id, shopId)).limit(1);
+  if (shop && (!shop.kurdishName || !shop.heroTitleAr || !shop.heroTitleKu)) {
+    await db
+      .update(shops)
+      .set({
+        arabicName: shop.arabicName || FLAGSHIP_STORE_TEXT.arabicName,
+        kurdishName: shop.kurdishName || FLAGSHIP_STORE_TEXT.kurdishName,
+        taglineAr: shop.taglineAr || FLAGSHIP_STORE_TEXT.tagline.ar,
+        taglineKu: shop.taglineKu || FLAGSHIP_STORE_TEXT.tagline.ku,
+        heroTitleAr: shop.heroTitleAr || FLAGSHIP_STORE_TEXT.heroTitle.ar,
+        heroTitleKu: shop.heroTitleKu || FLAGSHIP_STORE_TEXT.heroTitle.ku,
+        heroSubtitleAr: shop.heroSubtitleAr || FLAGSHIP_STORE_TEXT.heroSubtitle.ar,
+        heroSubtitleKu: shop.heroSubtitleKu || FLAGSHIP_STORE_TEXT.heroSubtitle.ku,
+        locationAr: shop.locationAr || FLAGSHIP_STORE_TEXT.location.ar,
+        locationKu: shop.locationKu || FLAGSHIP_STORE_TEXT.location.ku,
+        deliveryNoteAr: shop.deliveryNoteAr || FLAGSHIP_STORE_TEXT.deliveryNote.ar,
+        deliveryNoteKu: shop.deliveryNoteKu || FLAGSHIP_STORE_TEXT.deliveryNote.ku
+      })
+      .where(eq(shops.id, shopId));
+  }
+
+  const existingProds = await db
+    .select({
+      id: products.id,
+      slug: products.slug,
+      nameAr: products.nameAr,
+      nameKu: products.nameKu,
+      descriptionAr: products.descriptionAr,
+      descriptionKu: products.descriptionKu
+    })
+    .from(products)
+    .where(eq(products.shopId, shopId));
+
+  for (const p of existingProds) {
+    const tr = PRODUCT_TRANSLATIONS[p.slug];
+    if (!tr) continue;
+    if (!p.nameAr || !p.nameKu || !p.descriptionAr || !p.descriptionKu) {
+      await db
+        .update(products)
+        .set({
+          nameAr: p.nameAr || tr.nameAr,
+          nameKu: p.nameKu || tr.nameKu,
+          descriptionAr: p.descriptionAr || tr.descriptionAr,
+          descriptionKu: p.descriptionKu || tr.descriptionKu
+        })
+        .where(and(eq(products.id, p.id), eq(products.shopId, shopId)));
+    }
+  }
+}
+
 export async function ensureFlagshipSeeded(): Promise<void> {
   if (seededFlag) return;
   if (inflightSeed) {
@@ -56,6 +111,7 @@ export async function ensureFlagshipSeeded(): Promise<void> {
         .limit(1);
 
       if (existing.length > 0) {
+        await backfillFlagshipTranslations(existing[0].id);
         seededFlag = true;
         return;
       }
@@ -77,14 +133,25 @@ export async function ensureFlagshipSeeded(): Promise<void> {
           .values({
             slug: 'haisen',
             name: 'HAISEN',
-            arabicName: 'هايسن',
+            arabicName: FLAGSHIP_STORE_TEXT.arabicName,
+            kurdishName: FLAGSHIP_STORE_TEXT.kurdishName,
             status: 'active',
             tagline: STORE_INFO.offerings,
+            taglineAr: FLAGSHIP_STORE_TEXT.tagline.ar,
+            taglineKu: FLAGSHIP_STORE_TEXT.tagline.ku,
             heroTitle: 'Try the Look.',
+            heroTitleAr: FLAGSHIP_STORE_TEXT.heroTitle.ar,
+            heroTitleKu: FLAGSHIP_STORE_TEXT.heroTitle.ku,
             heroSubtitle:
               'HAISEN | هايسن (Haisen للملابس الرجالية) — Men’s casual & winter wear in Al-Mansour, Al-Mutahhid Center (مجمع المتحد سنتر), next to Maxi Mall, Baghdad. Delivery across all governorates of Iraq, including Duhok.',
+            heroSubtitleAr: FLAGSHIP_STORE_TEXT.heroSubtitle.ar,
+            heroSubtitleKu: FLAGSHIP_STORE_TEXT.heroSubtitle.ku,
             location: STORE_INFO.location,
+            locationAr: FLAGSHIP_STORE_TEXT.location.ar,
+            locationKu: FLAGSHIP_STORE_TEXT.location.ku,
             deliveryNote: STORE_INFO.delivery,
+            deliveryNoteAr: FLAGSHIP_STORE_TEXT.deliveryNote.ar,
+            deliveryNoteKu: FLAGSHIP_STORE_TEXT.deliveryNote.ku,
             phonesJson: JSON.stringify(STORE_INFO.phones),
             whatsappNumber: '9647732517586',
             orderEmail: defaultOrderEmail,
@@ -112,6 +179,7 @@ export async function ensureFlagshipSeeded(): Promise<void> {
 
         for (let idx = 0; idx < rawItems.length; idx++) {
           const item = rawItems[idx];
+          const tr = PRODUCT_TRANSLATIONS[item.id];
           const [insertedProd] = await tx
             .insert(products)
             .values({
@@ -119,11 +187,15 @@ export async function ensureFlagshipSeeded(): Promise<void> {
               slug: item.id,
               sku: item.sku,
               name: item.name,
+              nameAr: tr?.nameAr || '',
+              nameKu: tr?.nameKu || '',
               categorySlug: item.category,
               subCategory: item.subCategory || '',
               brandLabel: item.type || 'HAISEN | هايسن',
               badge: item.badge || '',
               description: item.description || '',
+              descriptionAr: tr?.descriptionAr || '',
+              descriptionKu: tr?.descriptionKu || '',
               sellingPriceCents: Math.round(Number(item.price) * 100),
               wholesaleCostCents: null,
               primaryImageUrl: item.image,

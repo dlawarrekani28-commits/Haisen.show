@@ -1,4 +1,12 @@
 import {
+  getLocalizedShopStatus,
+  getLocalizedStoreInfo,
+  renderLanguageSwitcherHtml,
+  subscribeLang,
+  t,
+  translateApiError
+} from '../i18n/index.ts';
+import {
   auth,
   logOutFirebase,
   onAuthStateChanged,
@@ -19,6 +27,7 @@ interface PlatformShopRow {
   slug: string;
   name: string;
   arabicName: string;
+  kurdishName?: string;
   status: 'active' | 'suspended' | 'pending';
   location: string;
   whatsappNumber: string;
@@ -68,6 +77,7 @@ export class PlatformPortal {
   private shops: PlatformShopRow[] = [];
   private auditLogs: AuditRow[] = [];
   private loading = true;
+  private mounted = false;
   private bannerError = '';
   private showCreateShop = false;
   private ownerModalShop: PlatformShopRow | null = null;
@@ -80,9 +90,15 @@ export class PlatformPortal {
     this.onNavigate = opts.onNavigate;
     this.onToast = opts.onToast;
     this.bindEvents();
+    subscribeLang(() => {
+      if (this.mounted) {
+        this.render();
+      }
+    });
   }
 
   public async mount() {
+    this.mounted = true;
     this.loading = true;
     this.bannerError = '';
     this.render();
@@ -95,6 +111,7 @@ export class PlatformPortal {
   }
 
   public unmount() {
+    this.mounted = false;
     this.unsubscribeAuth?.();
     this.unsubscribeAuth = null;
     this.root.innerHTML = '';
@@ -102,7 +119,7 @@ export class PlatformPortal {
 
   private async refreshStatus() {
     this.loading = true;
-    this.render();
+    if (this.mounted) this.render();
 
     try {
       if (!this.currentUser) {
@@ -131,10 +148,10 @@ export class PlatformPortal {
         }
       }
     } catch (err) {
-      this.bannerError = err instanceof Error ? err.message : 'Unable to check Super Admin status.';
+      this.bannerError = err instanceof Error ? translateApiError(err.message) : t('portal.requestFailed', { status: 'Auth' });
     } finally {
       this.loading = false;
-      this.render();
+      if (this.mounted) this.render();
     }
   }
 
@@ -153,7 +170,7 @@ export class PlatformPortal {
         try {
           await signInWithGoogle();
         } catch (err) {
-          this.bannerError = err instanceof Error ? err.message : 'Google Sign-In cancelled.';
+          this.bannerError = err instanceof Error ? translateApiError(err.message) : t('portal.requestFailed', { status: 'Auth' });
           this.render();
         }
         return;
@@ -168,11 +185,11 @@ export class PlatformPortal {
         const res = await platformAuthFetch('/api/platform/bootstrap', { method: 'POST' });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          this.bannerError = data.error || 'Could not claim Super Admin.';
+          this.bannerError = translateApiError(data.error);
           this.render();
           return;
         }
-        this.onToast('Platform Super Admin activated');
+        this.onToast(t('platform.topbarSub'));
         await this.refreshStatus();
         return;
       }
@@ -206,17 +223,17 @@ export class PlatformPortal {
       const toggleStatusBtn = tgt.closest('[data-pf-set-status]');
       if (toggleStatusBtn) {
         const shopId = Number(toggleStatusBtn.getAttribute('data-pf-shop-id'));
-        const nextStatus = toggleStatusBtn.getAttribute('data-pf-set-status');
+        const nextStatus = toggleStatusBtn.getAttribute('data-pf-set-status') || 'active';
         const res = await platformAuthFetch(`/api/platform/shops/${shopId}`, {
           method: 'PATCH',
           body: JSON.stringify({ status: nextStatus })
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          this.onToast(data.error || 'Could not update shop status.');
+          this.onToast(translateApiError(data.error));
           return;
         }
-        this.onToast(`Shop status set to ${nextStatus}`);
+        this.onToast(getLocalizedShopStatus(nextStatus));
         await this.refreshStatus();
       }
     });
@@ -228,10 +245,11 @@ export class PlatformPortal {
       if (form.id === 'pf-create-shop-form') {
         e.preventDefault();
         const fd = new FormData(form);
+        const shopName = String(fd.get('name') || '');
         const res = await platformAuthFetch('/api/platform/shops', {
           method: 'POST',
           body: JSON.stringify({
-            name: String(fd.get('name') || ''),
+            name: shopName,
             arabicName: String(fd.get('arabicName') || ''),
             slug: String(fd.get('slug') || ''),
             location: String(fd.get('location') || ''),
@@ -245,11 +263,11 @@ export class PlatformPortal {
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          this.onToast(data.error || 'Could not create shop.');
+          this.onToast(translateApiError(data.error));
           return;
         }
         this.showCreateShop = false;
-        this.onToast('Shop created and activated');
+        this.onToast(t('platform.shopCreated', { name: shopName }));
         await this.refreshStatus();
         return;
       }
@@ -267,11 +285,11 @@ export class PlatformPortal {
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          this.onToast(data.error || 'Could not update owner login.');
+          this.onToast(translateApiError(data.error));
           return;
         }
         this.ownerModalShop = null;
-        this.onToast('Shop owner login credentials saved');
+        this.onToast(t('platform.ownerSaved'));
         await this.refreshStatus();
       }
     });
@@ -279,7 +297,7 @@ export class PlatformPortal {
 
   public render() {
     if (this.loading) {
-      this.root.innerHTML = `<div class="pr-loading"><p>Checking Platform Super Admin Authorization...</p></div>`;
+      this.root.innerHTML = `<div class="pr-loading"><p>${escapeHtml(t('platform.loadingFirebase'))}</p></div>`;
       return;
     }
 
@@ -287,20 +305,23 @@ export class PlatformPortal {
       this.root.innerHTML = `
         <div class="pr-auth-shell">
           <div class="pr-auth-card">
+            <div class="pr-auth-lang-bar">
+              ${renderLanguageSwitcherHtml('lang-switch--portal')}
+            </div>
             <div class="pr-auth-top">
-              <span class="pr-kicker">HAISEN Commerce Platform</span>
-              <h1>Platform Super Admin</h1>
-              <p>Sign in with your authorized Google account to create independent stores, issue Shop Owner credentials, and manage platform status.</p>
+              <span class="pr-kicker">${escapeHtml(t('platform.authEyebrow'))}</span>
+              <h1>${escapeHtml(t('platform.authTitle'))}</h1>
+              <p>${escapeHtml(t('platform.authSubtitle'))}</p>
             </div>
             ${
               this.bannerError
                 ? `<div class="pr-alert pr-alert--err" role="alert">${escapeHtml(this.bannerError)}</div>`
                 : ''
             }
-            <button type="button" id="pf-google-signin" class="pr-btn pr-btn--pri">Sign In with Google</button>
+            <button type="button" id="pf-google-signin" class="pr-btn pr-btn--pri">${escapeHtml(t('platform.signInGoogle'))}</button>
             <div class="pr-auth-links">
-              <button type="button" class="pr-link-btn" data-portal-nav="/">Flagship Storefront</button>
-              <button type="button" class="pr-link-btn" data-portal-nav="/owner">Shop Owner Login</button>
+              <button type="button" class="pr-link-btn" data-portal-nav="/">${escapeHtml(t('owner.backToShowroom'))}</button>
+              <button type="button" class="pr-link-btn" data-portal-nav="/owner">${escapeHtml(t('nav.ownerPortal'))}</button>
             </div>
           </div>
         </div>
@@ -312,14 +333,13 @@ export class PlatformPortal {
       this.root.innerHTML = `
         <div class="pr-auth-shell">
           <div class="pr-auth-card">
+            <div class="pr-auth-lang-bar">
+              ${renderLanguageSwitcherHtml('lang-switch--portal')}
+            </div>
             <div class="pr-auth-top">
-              <span class="pr-kicker">Signed in as ${escapeHtml(this.status.email || '')}</span>
-              <h1>Super Admin Verification</h1>
-              ${
-                this.status.canBootstrap
-                  ? '<p>No Platform Super Admin has been initialized yet. Activate this Google account as the permanent Platform Super Admin.</p>'
-                  : '<p>This Google account is not authorized as Platform Super Admin.</p>'
-              }
+              <span class="pr-kicker">${escapeHtml(t('platform.signedInAs', { email: this.status.email || '' }))}</span>
+              <h1>${escapeHtml(t('platform.accessDeniedTitle', { email: this.status.email || '' }))}</h1>
+              <p>${escapeHtml(t('platform.accessDeniedBody'))}</p>
             </div>
             ${
               this.bannerError
@@ -329,11 +349,11 @@ export class PlatformPortal {
             <div class="pr-stack">
               ${
                 this.status.canBootstrap
-                  ? '<button type="button" id="pf-bootstrap" class="pr-btn pr-btn--pri">Claim Platform Super Admin</button>'
+                  ? `<button type="button" id="pf-bootstrap" class="pr-btn pr-btn--pri">${escapeHtml(t('platform.activate'))}</button>`
                   : ''
               }
-              <button type="button" id="pf-signout" class="pr-btn pr-btn--sec">Sign Out</button>
-              <button type="button" class="pr-link-btn" data-portal-nav="/">Return to Storefront</button>
+              <button type="button" id="pf-signout" class="pr-btn pr-btn--sec">${escapeHtml(t('platform.tryAnother'))}</button>
+              <button type="button" class="pr-link-btn" data-portal-nav="/">${escapeHtml(t('owner.backToShowroom'))}</button>
             </div>
           </div>
         </div>
@@ -344,109 +364,121 @@ export class PlatformPortal {
     const totalOrders = this.shops.reduce((s, sh) => s + sh.orderCount, 0);
     const totalRevenue = this.shops.reduce((s, sh) => s + sh.totalRevenue, 0);
     const activeShops = this.shops.filter((s) => s.status === 'active').length;
+    const suspendedShops = this.shops.filter((s) => s.status === 'suspended').length;
+    const totalProducts = this.shops.reduce((s, sh) => s + sh.productCount, 0);
 
     this.root.innerHTML = `
       <div class="pr-shell">
         <header class="pr-topbar">
           <div class="pr-brand-wrap">
-            <span class="pr-kicker">Platform Super Admin</span>
-            <strong>HAISEN Multi-Store Control</strong>
-            <span class="pr-slug">${escapeHtml(this.status.email || '')}</span>
+            <span class="pr-kicker">${escapeHtml(t('platform.topbarSub'))}</span>
+            <strong>${escapeHtml(t('platform.authTitle'))}</strong>
+            <span class="pr-slug ltr-num">${escapeHtml(this.status.email || '')}</span>
           </div>
           <div class="pr-top-actions">
-            <button type="button" class="pr-btn pr-btn--pri" id="pf-open-create">+ Register New Shop</button>
-            <button type="button" class="pr-btn pr-btn--sec" data-portal-nav="/owner">Owner Portal</button>
-            <button type="button" class="pr-btn pr-btn--sec" data-portal-nav="/">Flagship</button>
-            <button type="button" class="pr-btn pr-btn--ghost" id="pf-signout">Sign Out</button>
+            ${renderLanguageSwitcherHtml('lang-switch--portal')}
+            <button type="button" class="pr-btn pr-btn--pri" id="pf-open-create">${escapeHtml(t('platform.newShopBtn'))}</button>
+            <button type="button" class="pr-btn pr-btn--sec" data-portal-nav="/owner">${escapeHtml(t('nav.ownerPortal'))}</button>
+            <button type="button" class="pr-btn pr-btn--sec" data-portal-nav="/">${escapeHtml(t('common.backToStorefront'))}</button>
+            <button type="button" class="pr-btn pr-btn--ghost" id="pf-signout">${escapeHtml(t('common.signOut'))}</button>
           </div>
         </header>
 
         <main class="pr-main pr-main--wide">
           <div class="pr-kpi-grid">
             <article class="pr-kpi">
-              <span>Registered Shops</span>
+              <span>${escapeHtml(t('platform.kpiTotalShops'))}</span>
               <strong class="pr-num">${this.shops.length}</strong>
-              <small>${activeShops} active storefronts</small>
+              <small><span class="ltr-num">${activeShops}</span> ${escapeHtml(t('platform.kpiActiveShops'))} · <span class="ltr-num">${suspendedShops}</span> ${escapeHtml(t('platform.kpiSuspendedShops'))}</small>
             </article>
             <article class="pr-kpi">
-              <span>Platform Orders</span>
-              <strong class="pr-num">${totalOrders}</strong>
-              <small>Across all tenants</small>
+              <span>${escapeHtml(t('platform.kpiProducts'))}</span>
+              <strong class="pr-num">${totalProducts}</strong>
+              <small>${escapeHtml(t('platform.kpiOrders'))}: <span class="ltr-num">${totalOrders}</span></small>
             </article>
             <article class="pr-kpi">
-              <span>Gross Merchandise Value</span>
+              <span>${escapeHtml(t('platform.kpiGmv'))}</span>
               <strong class="pr-num">${fmtMoney(totalRevenue)}</strong>
-              <small>Confirmed store volume</small>
+              <small>${escapeHtml(t('platform.kpiOrders'))}: <span class="ltr-num">${totalOrders}</span></small>
             </article>
           </div>
 
           <section class="pr-panel-box">
             <div class="pr-sec-head">
               <div>
-                <h2>Independent Clothing Stores</h2>
-                <p>Activate, suspend, inspect storefront routes, and issue private Shop Owner credentials.</p>
+                <h2>${escapeHtml(t('platform.directoryTitle'))}</h2>
+                <p>${escapeHtml(t('platform.directorySub'))}</p>
               </div>
             </div>
 
             <div class="pr-shop-list">
-              ${this.shops
-                .map((s) => {
-                  const storeHref = s.isFlagship ? '/' : `/s/${s.slug}`;
-                  return `
+              ${
+                this.shops.length === 0
+                  ? `<p class="pr-muted">${escapeHtml(t('platform.noShopsYet'))}</p>`
+                  : this.shops
+                      .map((s) => {
+                        const storeHref = s.isFlagship ? '/' : `/s/${s.slug}`;
+                        const locInfo = getLocalizedStoreInfo(s);
+                        return `
                   <article class="pr-shop-card">
                     <div class="pr-shop-head">
                       <div>
                         <div class="pr-shop-title-row">
-                          <h3>${escapeHtml(s.name)}${s.arabicName ? ` · ${escapeHtml(s.arabicName)}` : ''}</h3>
-                          <span class="pr-status pr-status--${s.status === 'active' ? 'active' : 'muted'}">${escapeHtml(s.status)}</span>
-                          ${s.isFlagship ? '<span class="pr-status pr-status--active">Flagship</span>' : ''}
+                          <h3>${escapeHtml(locInfo.displayTitle)}</h3>
+                          <span class="pr-status pr-status--${s.status === 'active' ? 'active' : 'muted'}">${escapeHtml(getLocalizedShopStatus(s.status))}</span>
+                          ${s.isFlagship ? `<span class="pr-status pr-status--active">${escapeHtml(t('store.flagshipBadge'))}</span>` : ''}
                         </div>
-                        <p class="pr-sub">Route: <code>${escapeHtml(storeHref)}</code> · ${escapeHtml(s.location)}</p>
-                        <p class="pr-sub">Owners: ${
+                        <p class="pr-sub"><code class="ltr-num">${escapeHtml(storeHref)}</code> · ${escapeHtml(locInfo.location)}</p>
+                        <p class="pr-sub">${escapeHtml(t('platform.ownerLogins'))}: ${
                           s.owners.length
-                            ? s.owners.map((o) => `<code>${escapeHtml(o.username)}</code>`).join(', ')
-                            : 'None assigned'
+                            ? s.owners.map((o) => `<code class="ltr-num">${escapeHtml(o.username)}</code>`).join(', ')
+                            : escapeHtml(t('platform.ownersNone'))
                         }</p>
                       </div>
                       <div class="pr-shop-metrics">
-                        <span class="pr-num">${s.productCount} products</span>
-                        <span class="pr-num">${s.orderCount} orders · ${fmtMoney(s.totalRevenue)}</span>
+                        <span>${escapeHtml(t('platform.shopMeta', { slug: s.slug, products: s.productCount, orders: s.orderCount, accounts: s.owners.length }))}</span>
+                        <span class="pr-num">${fmtMoney(s.totalRevenue)}</span>
                       </div>
                     </div>
 
                     <div class="pr-shop-actions">
-                      <button type="button" class="pr-btn pr-btn--sec" data-portal-nav="${escapeHtml(storeHref)}">Open Storefront</button>
-                      <button type="button" class="pr-btn pr-btn--sec" data-pf-owner-modal="${s.id}">Set Owner Login</button>
+                      <button type="button" class="pr-btn pr-btn--sec" data-portal-nav="${escapeHtml(storeHref)}">${escapeHtml(t('platform.openStore'))}</button>
+                      <button type="button" class="pr-btn pr-btn--sec" data-pf-owner-modal="${s.id}">${escapeHtml(t('platform.ownerLogins'))}</button>
                       ${
                         s.status === 'active'
-                          ? `<button type="button" class="pr-btn pr-btn--ghost" data-pf-shop-id="${s.id}" data-pf-set-status="suspended">Suspend Shop</button>`
-                          : `<button type="button" class="pr-btn pr-btn--pri" data-pf-shop-id="${s.id}" data-pf-set-status="active">Activate Shop</button>`
+                          ? `<button type="button" class="pr-btn pr-btn--ghost" data-pf-shop-id="${s.id}" data-pf-set-status="suspended">${escapeHtml(t('platform.suspend'))}</button>`
+                          : `<button type="button" class="pr-btn pr-btn--pri" data-pf-shop-id="${s.id}" data-pf-set-status="active">${escapeHtml(t('platform.activate'))}</button>`
                       }
                     </div>
                   </article>
                 `;
-                })
-                .join('')}
+                      })
+                      .join('')
+              }
             </div>
           </section>
 
           <section class="pr-panel-box">
-            <h3>Platform Audit Trail</h3>
+            <h3>${escapeHtml(t('platform.auditTitle'))}</h3>
             <div class="pr-list">
-              ${this.auditLogs
-                .slice(0, 15)
-                .map(
-                  (l) => `
+              ${
+                this.auditLogs.length === 0
+                  ? `<p class="pr-muted">${escapeHtml(t('platform.noAudit'))}</p>`
+                  : this.auditLogs
+                      .slice(0, 15)
+                      .map(
+                        (l) => `
                 <div class="pr-row">
                   <div>
-                    <strong>${escapeHtml(l.action)}</strong>
-                    <p class="pr-sub">${escapeHtml(l.actorId)} · ${escapeHtml(l.detailsJson)}</p>
+                    <strong class="ltr-num">${escapeHtml(l.action)}</strong>
+                    <p class="pr-sub ltr-num">${escapeHtml(l.actorId)} · ${escapeHtml(l.detailsJson)}</p>
                   </div>
-                  <span class="pr-sub">${new Date(l.createdAt).toLocaleString()}</span>
+                  <span class="pr-sub ltr-num">${new Date(l.createdAt).toLocaleString()}</span>
                 </div>
               `
-                )
-                .join('')}
+                      )
+                      .join('')
+              }
             </div>
           </section>
         </main>
@@ -455,68 +487,69 @@ export class PlatformPortal {
           this.showCreateShop
             ? `
           <div class="pr-modal-backdrop">
-            <div class="pr-modal" role="dialog" aria-modal="true" aria-label="Register New Shop">
+            <div class="pr-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(t('platform.createShopTitle'))}">
               <div class="pr-modal-head">
-                <h3>Register Independent Shop</h3>
-                <button type="button" class="pr-icon-close" id="pf-close-create" aria-label="Close">×</button>
+                <h3>${escapeHtml(t('platform.createShopTitle'))}</h3>
+                <button type="button" class="pr-icon-close" id="pf-close-create" aria-label="${escapeHtml(t('common.close'))}">×</button>
               </div>
+              <p class="pr-sub">${escapeHtml(t('platform.createShopSub'))}</p>
               <form id="pf-create-shop-form" class="pr-form">
                 <div class="pr-grid-2">
                   <label class="pr-field">
-                    <span>Shop Name *</span>
-                    <input name="name" required placeholder="e.g. Karrada Sartorial">
+                    <span>${escapeHtml(t('platform.shopName'))}</span>
+                    <input name="name" required placeholder="e.g. Karrada Sartorial" dir="ltr">
                   </label>
                   <label class="pr-field">
-                    <span>Arabic Name</span>
-                    <input name="arabicName" placeholder="e.g. كرادة للأزياء">
+                    <span>${escapeHtml(t('platform.shopArabicName'))}</span>
+                    <input name="arabicName" placeholder="كرادة للأزياء" dir="rtl">
                   </label>
                 </div>
                 <div class="pr-grid-2">
                   <label class="pr-field">
-                    <span>URL Slug *</span>
-                    <input name="slug" required placeholder="e.g. karrada-sartorial">
+                    <span>${escapeHtml(t('platform.shopSlug'))}</span>
+                    <input name="slug" required placeholder="karrada-sartorial" dir="ltr">
                   </label>
                   <label class="pr-field">
-                    <span>Initial Status</span>
+                    <span>${escapeHtml(t('owner.thStatus'))}</span>
                     <select name="status">
-                      <option value="active">Active (Live Immediately)</option>
-                      <option value="pending">Pending Review</option>
+                      <option value="active">${escapeHtml(t('portal.statusActive'))}</option>
+                      <option value="pending">${escapeHtml(t('portal.statusPending'))}</option>
                     </select>
                   </label>
                 </div>
                 <div class="pr-grid-3">
                   <label class="pr-field">
-                    <span>Location</span>
+                    <span>${escapeHtml(t('platform.shopCity'))}</span>
                     <input name="location" placeholder="Baghdad / Erbil / Duhok">
                   </label>
                   <label class="pr-field">
-                    <span>WhatsApp Number</span>
-                    <input name="whatsappNumber" placeholder="9647700000000">
+                    <span>${escapeHtml(t('platform.shopWhatsapp'))}</span>
+                    <input name="whatsappNumber" placeholder="9647700000000" dir="ltr">
                   </label>
                   <label class="pr-field">
-                    <span>Order Email</span>
-                    <input name="orderEmail" type="email" placeholder="orders@shop.com">
+                    <span>${escapeHtml(t('owner.orderEmail'))}</span>
+                    <input name="orderEmail" type="email" placeholder="orders@shop.com" dir="ltr">
                   </label>
                 </div>
                 <div class="pr-subbox">
-                  <strong>Shop Owner Private Credentials</strong>
+                  <strong>${escapeHtml(t('platform.addOwnerHeading'))}</strong>
                   <div class="pr-grid-3">
                     <label class="pr-field">
-                      <span>Owner Username *</span>
-                      <input name="ownerUsername" required minlength="3" placeholder="e.g. karrada_owner">
+                      <span>${escapeHtml(t('platform.shopOwnerUser'))}</span>
+                      <input name="ownerUsername" required minlength="3" placeholder="karrada_owner" dir="ltr">
                     </label>
                     <label class="pr-field">
-                      <span>Owner Display Name</span>
+                      <span>${escapeHtml(t('platform.newOwnerDisplay'))}</span>
                       <input name="ownerDisplayName" placeholder="Store Manager">
                     </label>
                     <label class="pr-field">
-                      <span>Private Password (min 8) *</span>
-                      <input name="ownerPassword" type="password" required minlength="8" placeholder="Private password">
+                      <span>${escapeHtml(t('platform.shopOwnerPass'))}</span>
+                      <input name="ownerPassword" type="password" required minlength="8" placeholder="••••••••" dir="ltr">
                     </label>
                   </div>
                 </div>
                 <div class="pr-modal-foot">
-                  <button type="submit" class="pr-btn pr-btn--pri">Create &amp; Provision Shop</button>
+                  <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('platform.createShopBtn'))}</button>
                 </div>
               </form>
             </div>
@@ -529,26 +562,27 @@ export class PlatformPortal {
           this.ownerModalShop
             ? `
           <div class="pr-modal-backdrop">
-            <div class="pr-modal" role="dialog" aria-modal="true" aria-label="Provision Shop Owner">
+            <div class="pr-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(t('platform.ownersTitle', { name: this.ownerModalShop.name }))}">
               <div class="pr-modal-head">
-                <h3>Set Owner Login — ${escapeHtml(this.ownerModalShop.name)}</h3>
-                <button type="button" class="pr-icon-close" id="pf-close-owner" aria-label="Close">×</button>
+                <h3>${escapeHtml(t('platform.ownersTitle', { name: getLocalizedStoreInfo(this.ownerModalShop).displayTitle }))}</h3>
+                <button type="button" class="pr-icon-close" id="pf-close-owner" aria-label="${escapeHtml(t('common.close'))}">×</button>
               </div>
+              <p class="pr-sub">${escapeHtml(t('platform.ownersSub', { slug: this.ownerModalShop.slug }))}</p>
               <form id="pf-owner-form" class="pr-form">
                 <label class="pr-field">
-                  <span>Username (min 3 characters) *</span>
-                  <input name="username" required minlength="3" value="${escapeHtml(this.ownerModalShop.owners[0]?.username || '')}">
+                  <span>${escapeHtml(t('platform.newOwnerUser'))}</span>
+                  <input name="username" required minlength="3" value="${escapeHtml(this.ownerModalShop.owners[0]?.username || '')}" dir="ltr">
                 </label>
                 <label class="pr-field">
-                  <span>Display Name</span>
+                  <span>${escapeHtml(t('platform.newOwnerDisplay'))}</span>
                   <input name="displayName" value="${escapeHtml(this.ownerModalShop.owners[0]?.displayName || this.ownerModalShop.name)}">
                 </label>
                 <label class="pr-field">
-                  <span>New Private Password (min 8 characters) *</span>
-                  <input name="password" type="password" required minlength="8" placeholder="Enter strong password">
+                  <span>${escapeHtml(t('platform.newOwnerPass'))}</span>
+                  <input name="password" type="password" required minlength="8" placeholder="••••••••" dir="ltr">
                 </label>
                 <div class="pr-modal-foot">
-                  <button type="submit" class="pr-btn pr-btn--pri">Save Owner Credentials</button>
+                  <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('platform.saveOwnerBtn'))}</button>
                 </div>
               </form>
             </div>
