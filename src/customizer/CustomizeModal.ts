@@ -1,23 +1,23 @@
-import { ITEM_MAP } from '../catalog.js';
+import { getLiveItemMap, getLiveStoreInfo, type LiveProduct } from '../store/tenantStore.ts';
 import type {
   CustomizerSlot,
   OutfitState,
   WornItemSelection
-} from './catalogAssets';
+} from './catalogAssets.ts';
 import {
-  MODEL_PROFILES,
   buildLookInitialOutfit,
   getItemsForTab,
+  getModelProfiles,
   getNonWearableReason,
   getSlotForProduct,
   getWearableSlotLabel
-} from './catalogAssets';
+} from './catalogAssets.ts';
 import {
   getGarmentFlatImage,
   getQuickTryJacketForModel,
   hasAnyOnModelPhotoForModel,
   resolveStageVisual
-} from './lookPhotos';
+} from './lookPhotos.ts';
 
 type StudioTab = 'look' | 'jackets' | 'tops' | 'pants' | 'shoes' | 'accessories';
 type StageFrameMode = 'full' | 'upper' | 'lower';
@@ -73,6 +73,20 @@ function slotToTab(slot: CustomizerSlot): StudioTab {
   }
 }
 
+function isVariantInStock(v: { a: boolean; stockQty?: number }): boolean {
+  return Boolean(v.a) && (typeof v.stockQty !== 'number' || v.stockQty > 0);
+}
+
+function findVariant(item: LiveProduct, size: string, color: string) {
+  return item.variants.find(
+    (v) => isVariantInStock(v) && v.o[0] === size && v.o[1] === color
+  );
+}
+
+function findFirstAvailableVariant(item: LiveProduct) {
+  return item.variants.find((v) => isVariantInStock(v));
+}
+
 export interface CustomizeModalCallbacks {
   onAddToBag: (items: Array<{ id: number; quantity: number }>) => void;
   onOpenBag: () => void;
@@ -82,6 +96,7 @@ export interface CustomizeModalCallbacks {
 
 export class CustomizeModal {
   private dialog: HTMLDialogElement | null;
+  private kickerEl: HTMLElement | null;
   private photoEl: HTMLImageElement | null;
   private stageWrapEl: HTMLElement | null;
   private stageCaptionEl: HTMLElement | null;
@@ -110,6 +125,7 @@ export class CustomizeModal {
   constructor(callbacks: CustomizeModalCallbacks) {
     this.callbacks = callbacks;
     this.dialog = document.getElementById('customize-dialog') as HTMLDialogElement | null;
+    this.kickerEl = document.getElementById('cz-dialog-title');
     this.photoEl = document.getElementById('cz-model-photo') as HTMLImageElement | null;
     this.stageWrapEl = document.getElementById('cz-stage-wrap');
     this.stageCaptionEl = document.getElementById('cz-stage-caption');
@@ -132,14 +148,22 @@ export class CustomizeModal {
 
   public open(lookIndex: number) {
     if (!this.dialog) return;
+    const profiles = getModelProfiles();
+    if (!profiles.length) {
+      this.callbacks.onToast('No runway models configured for this store yet.');
+      return;
+    }
 
-    const safeIdx =
-      ((lookIndex % MODEL_PROFILES.length) + MODEL_PROFILES.length) % MODEL_PROFILES.length;
+    const safeIdx = ((lookIndex % profiles.length) + profiles.length) % profiles.length;
     this.modelIndex = safeIdx;
     this.outfit = buildLookInitialOutfit(safeIdx);
     this.focusedSlot = this.outfit.jacket ? 'jacket' : this.outfit.top ? 'top' : 'pants';
     this.activeTab = 'look';
     this.frameMode = 'full';
+
+    if (this.kickerEl) {
+      this.kickerEl.textContent = `${getLiveStoreInfo().name} Outfit Studio`;
+    }
 
     this.dialog.showModal();
     this.callbacks.onStateChange?.(true);
@@ -175,12 +199,15 @@ export class CustomizeModal {
     this.closeBtn?.addEventListener('click', () => this.close());
 
     this.resetBtn?.addEventListener('click', () => {
+      const profiles = getModelProfiles();
+      if (!profiles.length) return;
       this.outfit = buildLookInitialOutfit(this.modelIndex);
       this.focusedSlot = this.outfit.jacket ? 'jacket' : this.outfit.top ? 'top' : 'pants';
       this.frameMode = 'full';
       this.renderAll();
+      const activeProfile = profiles[this.modelIndex] || profiles[0];
       this.callbacks.onToast(
-        `Reset to Model ${MODEL_PROFILES[this.modelIndex].code} original look`
+        `Reset to Model ${activeProfile?.code || '01'} original look`
       );
     });
 
@@ -201,7 +228,8 @@ export class CustomizeModal {
       const modelBtn = tgt.closest('[data-cz-model]');
       if (modelBtn) {
         const idx = Number(modelBtn.getAttribute('data-cz-model'));
-        if (Number.isInteger(idx) && idx >= 0 && idx < MODEL_PROFILES.length) {
+        const profiles = getModelProfiles();
+        if (Number.isInteger(idx) && idx >= 0 && idx < profiles.length) {
           this.modelIndex = idx;
           this.frameMode = 'full';
           this.renderAll();
@@ -309,18 +337,32 @@ export class CustomizeModal {
   }
 
   private equipProduct(productId: string, forcedColor?: string) {
-    const item = ITEM_MAP.get(productId);
+    const item = getLiveItemMap().get(productId);
     const slot = getSlotForProduct(productId);
     if (!item || !slot) return;
 
+    if (!findFirstAvailableVariant(item)) {
+      this.callbacks.onToast(`${item.name} is currently sold out.`);
+      return;
+    }
+
     const prev = this.outfit[slot];
     const nextColor =
-      forcedColor && item.colors.some((c: { name: string }) => c.name === forcedColor)
+      forcedColor && item.colors.some((c) => c.name === forcedColor)
         ? forcedColor
-        : prev && item.colors.some((c: { name: string }) => c.name === prev.color)
+        : prev && item.colors.some((c) => c.name === prev.color)
         ? prev.color
         : item.colors[0]?.name || '';
-    const nextSize = prev && item.sizes.includes(prev.size) ? prev.size : item.sizes[0] || '';
+    let nextSize = prev && item.sizes.includes(prev.size) ? prev.size : item.sizes[0] || '';
+
+    if (!findVariant(item, nextSize, nextColor)) {
+      const firstValid =
+        item.variants.find((v) => isVariantInStock(v) && v.o[1] === nextColor) ||
+        findFirstAvailableVariant(item);
+      if (firstValid) {
+        nextSize = firstValid.o[0] || nextSize;
+      }
+    }
 
     this.outfit[slot] = {
       productId: item.id,
@@ -338,33 +380,38 @@ export class CustomizeModal {
   private setSlotColor(slot: CustomizerSlot, colorName: string) {
     const sel = this.outfit[slot];
     if (!sel) return;
-    const item = ITEM_MAP.get(sel.productId);
-    if (!item || !item.colors.some((c: { name: string }) => c.name === colorName)) return;
+    const item = getLiveItemMap().get(sel.productId);
+    if (!item || !item.colors.some((c) => c.name === colorName)) return;
 
     this.outfit[slot] = { ...sel, color: colorName };
     this.focusedSlot = slot;
     this.renderStage();
     this.renderInspector();
     this.renderList();
+    this.renderFooter();
   }
 
   private setSlotSize(slot: CustomizerSlot, size: string) {
     const sel = this.outfit[slot];
     if (!sel) return;
-    const item = ITEM_MAP.get(sel.productId);
+    const item = getLiveItemMap().get(sel.productId);
     if (!item || !item.sizes.includes(size)) return;
 
     this.outfit[slot] = { ...sel, size };
     this.focusedSlot = slot;
     this.renderInspector();
     this.renderList();
+    this.renderFooter();
   }
 
   private addSingleProduct(productId: string) {
-    const item = ITEM_MAP.get(productId);
+    const item = getLiveItemMap().get(productId);
     if (!item) return;
-    const match = item.variants.find((v: { a: boolean }) => v.a);
-    if (!match) return;
+    const match = findFirstAvailableVariant(item);
+    if (!match) {
+      this.callbacks.onToast(`${item.name} is currently sold out.`);
+      return;
+    }
     try {
       this.callbacks.onAddToBag([{ id: match.id, quantity: 1 }]);
     } catch {
@@ -373,20 +420,28 @@ export class CustomizeModal {
   }
 
   private addCustomizedOutfitToBag() {
+    const itemMap = getLiveItemMap();
     const entries: Array<{ id: number; quantity: number }> = [];
+    const unavailableNames: string[] = [];
+
     for (const slot of SLOT_ORDER) {
       const sel = this.outfit[slot];
       if (!sel) continue;
-      const item = ITEM_MAP.get(sel.productId);
+      const item = itemMap.get(sel.productId);
       if (!item) continue;
-      const match =
-        item.variants.find(
-          (v: { a: boolean; o: string[] }) =>
-            v.a && v.o[0] === sel.size && v.o[1] === sel.color
-        ) || item.variants.find((v: { a: boolean }) => v.a);
+      const match = findVariant(item, sel.size, sel.color);
       if (match) {
         entries.push({ id: match.id, quantity: 1 });
+      } else {
+        unavailableNames.push(`${item.name} (${sel.size} · ${sel.color})`);
       }
+    }
+
+    if (unavailableNames.length > 0) {
+      this.callbacks.onToast(
+        `Sold out variant selected: ${unavailableNames[0]}. Pick an in-stock size or color.`
+      );
+      return;
     }
 
     if (!entries.length) {
@@ -399,7 +454,7 @@ export class CustomizeModal {
       this.close();
       this.callbacks.onOpenBag();
     } catch {
-      this.callbacks.onToast('Please verify sizes and colors for your outfit.');
+      this.callbacks.onToast('Please verify available sizes and colors for your outfit.');
     }
   }
 
@@ -414,7 +469,10 @@ export class CustomizeModal {
   }
 
   private renderModelHeader() {
-    const profile = MODEL_PROFILES[this.modelIndex];
+    const profiles = getModelProfiles();
+    const profile = profiles[this.modelIndex] || profiles[0];
+    if (!profile) return;
+
     if (this.modelThumbEl) {
       this.modelThumbEl.src = profile.portraitUrl;
       this.modelThumbEl.alt = profile.name;
@@ -427,8 +485,9 @@ export class CustomizeModal {
     }
 
     if (this.modelSwitchEl) {
-      this.modelSwitchEl.innerHTML = MODEL_PROFILES.map(
-        (m) => `
+      this.modelSwitchEl.innerHTML = profiles
+        .map(
+          (m) => `
           <button
             type="button"
             class="cz-model-btn${m.index === this.modelIndex ? ' is-on' : ''}"
@@ -437,7 +496,8 @@ export class CustomizeModal {
             title="Switch to Model ${escapeHtml(m.code)}: ${escapeHtml(m.name)}"
           >${escapeHtml(m.code)}</button>
         `
-      ).join('');
+        )
+        .join('');
     }
   }
 
@@ -538,43 +598,54 @@ export class CustomizeModal {
       return;
     }
 
-    const item = ITEM_MAP.get(sel.productId);
+    const item = getLiveItemMap().get(sel.productId);
     if (!item) return;
 
     const slotLabel = getWearableSlotLabel(this.focusedSlot);
     const canRemove = REMOVABLE_SLOTS.has(this.focusedSlot);
     const flatImg = getGarmentFlatImage(item.id, item.image);
+    const activeMatch = findVariant(item, sel.size, sel.color);
+    const stockNote = activeMatch
+      ? activeMatch.stockQty <= 3
+        ? `Only ${activeMatch.stockQty} left`
+        : 'In Stock'
+      : 'Sold Out';
 
     const colorsHtml = item.colors
-      .map(
-        (c: { name: string; hex: string }) => `
+      .map((c) => {
+        const hasAnyForColor = item.variants.some(
+          (v) => isVariantInStock(v) && v.o[1] === c.name
+        );
+        return `
         <button
           type="button"
-          class="cz-swatch${c.name === sel.color ? ' is-on' : ''}"
+          class="cz-swatch${c.name === sel.color ? ' is-on' : ''}${!hasAnyForColor ? ' is-soldout' : ''}"
           data-cz-slot="${this.focusedSlot}"
           data-cz-color="${escapeHtml(c.name)}"
           aria-pressed="${c.name === sel.color ? 'true' : 'false'}"
-          title="${escapeHtml(c.name)}"
+          title="${escapeHtml(c.name)}${!hasAnyForColor ? ' (Sold Out)' : ''}"
         >
           <span class="cz-swatch-dot" style="background-color:${escapeHtml(c.hex)}"></span>
           <span class="cz-swatch-name">${escapeHtml(c.name)}</span>
         </button>
-      `
-      )
+      `;
+      })
       .join('');
 
     const sizesHtml = item.sizes
-      .map(
-        (sz: string) => `
+      .map((sz) => {
+        const avail = Boolean(findVariant(item, sz, sel.color));
+        return `
         <button
           type="button"
-          class="cz-size-btn${sz === sel.size ? ' is-on' : ''}"
+          class="cz-size-btn${sz === sel.size ? ' is-on' : ''}${!avail ? ' is-soldout' : ''}"
           data-cz-slot="${this.focusedSlot}"
           data-cz-size="${escapeHtml(sz)}"
           aria-pressed="${sz === sel.size ? 'true' : 'false'}"
+          title="${!avail ? 'Sold out in ' + escapeHtml(sel.color) : escapeHtml(sz)}"
         >${escapeHtml(sz)}</button>
-      `
-      )
+      `;
+      })
       .join('');
 
     this.inspectorEl.innerHTML = `
@@ -586,7 +657,7 @@ export class CustomizeModal {
               <span>${escapeHtml(slotLabel)} · ${escapeHtml(item.sku)}</span>
             </div>
             <h3 class="cz-insp-title">${escapeHtml(item.name)}</h3>
-            <p class="cz-insp-price">${formatMoney(item.price)}</p>
+            <p class="cz-insp-price">${formatMoney(item.price)} <span class="cz-stock-tag${!activeMatch ? ' is-out' : ''}">· ${escapeHtml(stockNote)}</span></p>
           </div>
         </div>
 
@@ -624,6 +695,7 @@ export class CustomizeModal {
 
   private renderList() {
     if (!this.listEl) return;
+    const itemMap = getLiveItemMap();
 
     if (this.activeTab === 'look') {
       const coreSlots: CustomizerSlot[] = ['jacket', 'top', 'pants', 'shoes'];
@@ -639,29 +711,31 @@ export class CustomizeModal {
 
         if (!sel) {
           if (slot === 'jacket' && quickJacket) {
-            const qItem = ITEM_MAP.get(quickJacket.productId);
+            const qItem = itemMap.get(quickJacket.productId);
             const qImg = quickJacket.garmentImageUrl || qItem?.image || '';
-            return `
-              <div class="cz-look-row cz-look-try-row">
-                <div class="cz-look-try-left">
-                  <img class="cz-look-thumb" src="${escapeHtml(qImg)}" alt="${escapeHtml(qItem?.name || '')}" referrerpolicy="no-referrer">
-                  <div class="cz-look-meta">
-                    <span class="cz-look-slot">Outerwear · On-Model Photo Ready</span>
-                    <span class="cz-look-name">${escapeHtml(qItem?.name || '')}</span>
-                    <span class="cz-look-variant">${escapeHtml(quickJacket.colorName)} · ${formatMoney(qItem?.price || 0)}</span>
+            if (qItem && findFirstAvailableVariant(qItem)) {
+              return `
+                <div class="cz-look-row cz-look-try-row">
+                  <div class="cz-look-try-left">
+                    <img class="cz-look-thumb" src="${escapeHtml(qImg)}" alt="${escapeHtml(qItem.name)}" referrerpolicy="no-referrer">
+                    <div class="cz-look-meta">
+                      <span class="cz-look-slot">Outerwear · On-Model Photo Ready</span>
+                      <span class="cz-look-name">${escapeHtml(qItem.name)}</span>
+                      <span class="cz-look-variant">${escapeHtml(quickJacket.colorName)} · ${formatMoney(qItem.price)}</span>
+                    </div>
+                  </div>
+                  <div class="cz-look-try-actions">
+                    <button
+                      type="button"
+                      class="cz-btn-solid-sm"
+                      data-cz-quick-try="${escapeHtml(quickJacket.productId)}"
+                      data-cz-quick-color="${escapeHtml(quickJacket.colorName)}"
+                    >Wear Jacket</button>
+                    <button type="button" class="cz-btn-outline" data-cz-browse-slot="jacket">All</button>
                   </div>
                 </div>
-                <div class="cz-look-try-actions">
-                  <button
-                    type="button"
-                    class="cz-btn-solid-sm"
-                    data-cz-quick-try="${escapeHtml(quickJacket.productId)}"
-                    data-cz-quick-color="${escapeHtml(quickJacket.colorName)}"
-                  >Wear Jacket</button>
-                  <button type="button" class="cz-btn-outline" data-cz-browse-slot="jacket">All</button>
-                </div>
-              </div>
-            `;
+              `;
+            }
           }
 
           return `
@@ -675,21 +749,20 @@ export class CustomizeModal {
           `;
         }
 
-        const item = ITEM_MAP.get(sel.productId);
+        const item = itemMap.get(sel.productId);
         if (!item) return '';
         const isFocused = this.focusedSlot === slot;
         const flatImg = getGarmentFlatImage(item.id, item.image);
         const activeHex =
-          item.colors.find((c: { name: string; hex: string }) => c.name === sel.color)?.hex ||
-          item.colors[0]?.hex ||
-          '#333';
+          item.colors.find((c) => c.name === sel.color)?.hex || item.colors[0]?.hex || '#333';
+        const avail = Boolean(findVariant(item, sel.size, sel.color));
 
         return `
           <div class="cz-look-row${isFocused ? ' is-focused' : ''}">
             <button type="button" class="cz-look-hit" data-cz-focus-slot="${slot}">
               <img class="cz-look-thumb" src="${escapeHtml(flatImg)}" alt="${escapeHtml(item.name)}" referrerpolicy="no-referrer">
               <span class="cz-look-meta">
-                <span class="cz-look-slot">${escapeHtml(label)}</span>
+                <span class="cz-look-slot">${escapeHtml(label)}${!avail ? ' · Sold Out Variant' : ''}</span>
                 <span class="cz-look-name">${escapeHtml(item.name)}</span>
                 <span class="cz-look-variant">
                   <span class="cz-inline-dot" style="background-color:${escapeHtml(activeHex)}"></span>
@@ -727,23 +800,26 @@ export class CustomizeModal {
         const isWorn = Boolean(wornInSlot && wornInSlot.productId === item.id);
         const hasModelPhoto = hasAnyOnModelPhotoForModel(this.modelIndex, item.id);
         const flatImg = getGarmentFlatImage(item.id, item.image);
+        const inStock = Boolean(findFirstAvailableVariant(item));
 
         const swatches = item.colors
           .map(
-            (c: { name: string; hex: string }) =>
+            (c) =>
               `<span class="cz-mini-dot" style="background-color:${escapeHtml(c.hex)}" title="${escapeHtml(c.name)}"></span>`
           )
           .join('');
 
         return `
-          <div class="cz-prod-card${isWorn ? ' is-worn' : ''}">
-            <button type="button" class="cz-prod-select" data-cz-equip="${escapeHtml(item.id)}">
+          <div class="cz-prod-card${isWorn ? ' is-worn' : ''}${!inStock ? ' is-soldout' : ''}">
+            <button type="button" class="cz-prod-select" data-cz-equip="${escapeHtml(item.id)}"${!inStock ? ' disabled' : ''}>
               <div class="cz-prod-img-wrap">
                 <img src="${escapeHtml(flatImg)}" alt="${escapeHtml(item.name)}" loading="lazy" referrerpolicy="no-referrer">
               </div>
               <div class="cz-prod-body">
                 <span class="cz-prod-sub">${escapeHtml(
-                  isWorn
+                  !inStock
+                    ? 'Sold Out'
+                    : isWorn
                     ? 'Selected on Look'
                     : hasModelPhoto
                     ? 'On-Model Photo'
@@ -774,6 +850,7 @@ export class CustomizeModal {
               .map((item) => {
                 const reason =
                   getNonWearableReason(item.id) || 'No exterior on-model photo available.';
+                const inStock = Boolean(findFirstAvailableVariant(item));
                 return `
                   <div class="cz-non3d-card">
                     <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy" referrerpolicy="no-referrer">
@@ -783,7 +860,7 @@ export class CustomizeModal {
                       <p class="cz-non3d-reason">${escapeHtml(reason)}</p>
                       <div class="cz-non3d-foot">
                         <span class="cz-prod-price">${formatMoney(item.price)}</span>
-                        <button type="button" class="cz-btn-outline" data-cz-single-add="${escapeHtml(item.id)}">Add to Bag</button>
+                        <button type="button" class="cz-btn-outline" data-cz-single-add="${escapeHtml(item.id)}"${!inStock ? ' disabled' : ''}>${inStock ? 'Add to Bag' : 'Sold Out'}</button>
                       </div>
                     </div>
                   </div>
@@ -799,15 +876,21 @@ export class CustomizeModal {
   }
 
   private renderFooter() {
+    const itemMap = getLiveItemMap();
     let count = 0;
     let total = 0;
+    let allAvailable = true;
+
     for (const slot of SLOT_ORDER) {
       const sel = this.outfit[slot];
       if (!sel) continue;
-      const item = ITEM_MAP.get(sel.productId);
+      const item = itemMap.get(sel.productId);
       if (!item) continue;
       count += 1;
       total += item.price;
+      if (!findVariant(item, sel.size, sel.color)) {
+        allAvailable = false;
+      }
     }
 
     if (this.countEl) {
@@ -817,7 +900,11 @@ export class CustomizeModal {
       this.totalEl.textContent = formatMoney(total);
     }
     if (this.addOutfitBtn) {
-      this.addOutfitBtn.disabled = count === 0;
+      this.addOutfitBtn.disabled = count === 0 || !allAvailable;
+      this.addOutfitBtn.textContent =
+        count > 0 && !allAvailable
+          ? 'Select In-Stock Variants to Add'
+          : 'Add Customized Outfit to Bag';
     }
   }
 }

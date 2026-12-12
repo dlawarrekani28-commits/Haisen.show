@@ -1,4 +1,4 @@
-import { ITEMS, ITEM_MAP, LOOKS } from '../catalog.js';
+import { getLiveItemMap, getLiveItems, getLiveLooks } from '../store/tenantStore.ts';
 
 export type CustomizerSlot =
   | 'jacket'
@@ -22,82 +22,36 @@ export interface ModelIdentityProfile {
   fullPhotoUrl: string;
 }
 
-export const MODEL_PROFILES: ModelIdentityProfile[] = [
-  {
-    index: 0,
-    code: '01',
-    name: LOOKS[0].name,
-    subtitle: 'Model 01 · Athletic Tailored',
-    portraitUrl: LOOKS[0].model640,
-    fullPhotoUrl: LOOKS[0].model1080
-  },
-  {
-    index: 1,
-    code: '02',
-    name: LOOKS[1].name,
-    subtitle: 'Model 02 · Broad Urban',
-    portraitUrl: LOOKS[1].model640,
-    fullPhotoUrl: LOOKS[1].model1080
-  },
-  {
-    index: 2,
-    code: '03',
-    name: LOOKS[2].name,
-    subtitle: 'Model 03 · Editorial Lean',
-    portraitUrl: LOOKS[2].model640,
-    fullPhotoUrl: LOOKS[2].model1080
-  },
-  {
-    index: 3,
-    code: '04',
-    name: LOOKS[3].name,
-    subtitle: 'Model 04 · Baghdad Studio',
-    portraitUrl: LOOKS[3].model640,
-    fullPhotoUrl: LOOKS[3].model1080
-  },
-  {
-    index: 4,
-    code: '05',
-    name: LOOKS[4].name,
-    subtitle: 'Model 05 · Layered Knit',
-    portraitUrl: LOOKS[4].model640,
-    fullPhotoUrl: LOOKS[4].model1080
-  },
-  {
-    index: 5,
-    code: '06',
-    name: LOOKS[5].name,
-    subtitle: 'Model 06 · Everyday Winter',
-    portraitUrl: LOOKS[5].model640,
-    fullPhotoUrl: LOOKS[5].model1080
-  }
-];
+export function getModelProfiles(): ModelIdentityProfile[] {
+  return getLiveLooks().map((look, idx) => ({
+    index: look.index ?? idx,
+    code: look.code || String(idx + 1).padStart(2, '0'),
+    name: look.name,
+    subtitle: look.subtitle || `Model 0${idx + 1}`,
+    portraitUrl: look.model640,
+    fullPhotoUrl: look.model1080 || look.model640
+  }));
+}
 
 const PRODUCT_SLOT_MAP: Record<string, CustomizerSlot | null> = {
-  // Watches
   'matte-steel-chronograph': 'watch',
   'leather-dress-watch': 'watch',
   'steel-bracelet-watch': 'watch',
-  // Eyewear
   'matte-black-sunglasses': 'eyewear',
   'tortoise-rectangle-sunglasses': 'eyewear',
   'smoked-grey-sunglasses': 'eyewear',
-  // Belts
   'black-leather-buckle-belt': 'belt',
   'espresso-reversible-belt': 'belt',
   'black-matte-pin-belt': 'belt',
-  // Bags
   'black-canvas-tote': 'bag',
   'brown-leather-backpack': 'bag',
   'black-nylon-backpack': 'bag',
-  // Non-wearable pocket goods & hosiery
   'rfid-espresso-bifold-wallet': null,
   'cognac-bridle-passport-wallet': null,
   'saddle-tan-zip-card-wallet': null,
   'tan-leather-utility-folio': null,
   'black-ribbed-cotton-socks': null,
   'ecru-ribbed-cotton-socks': null,
-  // Necklaces, headwear, scarves
   'sterling-box-chain': 'necklace',
   'charcoal-merino-beanie': 'headwear',
   'olive-ribbed-beanie': 'headwear',
@@ -110,20 +64,22 @@ export function getSlotForProduct(productId: string): CustomizerSlot | null {
   if (productId in PRODUCT_SLOT_MAP) {
     return PRODUCT_SLOT_MAP[productId];
   }
-  const item = ITEM_MAP.get(productId);
+  const item = getLiveItemMap().get(productId);
   if (!item) return null;
-  switch (item.category) {
-    case 'jackets':
-      return 'jacket';
-    case 'tops':
-      return 'top';
-    case 'pants':
-      return 'pants';
-    case 'shoes':
-      return 'shoes';
-    default:
-      return null;
-  }
+
+  const sub = `${item.subCategory} ${item.name}`.toLowerCase();
+  if (item.category === 'jackets') return 'jacket';
+  if (item.category === 'tops') return 'top';
+  if (item.category === 'pants') return 'pants';
+  if (item.category === 'shoes') return 'shoes';
+  if (sub.includes('sunglass') || sub.includes('eyewear')) return 'eyewear';
+  if (sub.includes('watch')) return 'watch';
+  if (sub.includes('belt')) return 'belt';
+  if (sub.includes('bag') || sub.includes('tote') || sub.includes('backpack')) return 'bag';
+  if (sub.includes('chain') || sub.includes('necklace')) return 'necklace';
+  if (sub.includes('beanie') || sub.includes('cap') || sub.includes('hat')) return 'headwear';
+  if (sub.includes('scarf')) return 'scarf';
+  return null;
 }
 
 export function getNonWearableReason(productId: string): string | null {
@@ -148,26 +104,31 @@ export interface WornItemSelection {
 export type OutfitState = Partial<Record<CustomizerSlot, WornItemSelection>>;
 
 export function buildLookInitialOutfit(lookIndex: number): OutfitState {
-  const look = LOOKS[lookIndex] || LOOKS[0];
+  const looks = getLiveLooks();
+  const itemMap = getLiveItemMap();
+  const look = looks[lookIndex] || looks[0];
   const outfit: OutfitState = {};
+  if (!look) return outfit;
   for (const pin of look.pins) {
-    const item = ITEM_MAP.get(pin.productId);
+    const item = itemMap.get(pin.productId);
     const slot = getSlotForProduct(pin.productId);
     if (!item || !slot) continue;
+    const firstAvail = item.variants.find((v) => v.a && v.stockQty > 0) || item.variants[0];
     outfit[slot] = {
       productId: item.id,
-      color: item.colors[0]?.name || '',
-      size: item.sizes[0] || ''
+      color: firstAvail?.o[1] || item.colors[0]?.name || '',
+      size: firstAvail?.o[0] || item.sizes[0] || ''
     };
   }
   return outfit;
 }
 
 export function getItemsForTab(tabId: 'jackets' | 'tops' | 'pants' | 'shoes' | 'accessories') {
+  const items = getLiveItems();
   if (tabId === 'accessories') {
-    return ITEMS.filter((it) => it.category === 'accessories' || it.category === 'more');
+    return items.filter((it) => it.category === 'accessories' || it.category === 'more');
   }
-  return ITEMS.filter((it) => it.category === tabId);
+  return items.filter((it) => it.category === tabId);
 }
 
 export function getWearableSlotLabel(slot: CustomizerSlot): string {

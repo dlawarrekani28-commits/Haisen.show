@@ -15,7 +15,9 @@
   <link rel="stylesheet" href="/src/styles.css">
   <script>
     try {
-      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && localStorage.getItem('haisen-intro-seen-v1') !== '1') {
+      var p = window.location.pathname || '/';
+      var isPortal = p === '/owner' || p.indexOf('/owner/') === 0 || p === '/platform' || p.indexOf('/platform/') === 0;
+      if (!isPortal && !window.matchMedia('(prefers-reduced-motion: reduce)').matches && localStorage.getItem('haisen-intro-seen-v1') !== '1') {
         document.documentElement.classList.add('intro-pending');
       }
     } catch (e) {}
@@ -58,15 +60,15 @@
       </button>
     </div>
   </div>
-  <header class="site-header shopify-section-group-header-group">
+  <header class="site-header shopify-section-group-header-group" id="site-header">
     <a href="#runway" class="brand" aria-label="HAISEN | هايسن home">
-      <span class="brand-wordmark">HAISEN <span class="brand-sep" aria-hidden="true">|</span> <span dir="rtl" lang="ar">هايسن</span></span>
+      <span class="brand-wordmark" id="hdr-brand-wordmark">HAISEN <span class="brand-sep" aria-hidden="true">|</span> <span dir="rtl" lang="ar">هايسن</span></span>
     </a>
     <nav aria-label="Main navigation">
       <a href="#runway" aria-current="page">Runway</a>
       <a href="#catalog" data-cat-jump="all">Collection</a>
-      <a href="#store-footer">Al-Mansour, Baghdad</a>
-      <a href="tel:07732517586">07732517586</a>
+      <button type="button" class="nav-action-link" id="open-stores-btn">Stores</button>
+      <a href="/owner" class="nav-portal-link" data-spa-link="/owner">Shop Portal</a>
       <a href="#runway" class="nav-intro-link" data-replay-intro>Intro</a>
     </nav>
     <button id="open-bag" type="button" aria-label="Open styling bag">
@@ -77,7 +79,15 @@
     </button>
   </header>
 
-  <main>
+  <main id="storefront-main">
+    <div id="store-unavailable-banner" class="store-unavail" hidden>
+      <h2 id="store-unavail-title">Storefront Unavailable</h2>
+      <p id="store-unavail-msg"></p>
+      <div class="store-unavail-actions">
+        <a href="/" class="cat-btn-pri" data-spa-link="/">Return to HAISEN Flagship</a>
+        <button type="button" class="cat-btn-sec" id="store-unavail-browse">Browse Active Stores</button>
+      </div>
+    </div>
     <section id="runway" aria-label="Winter Runway">
       <runway-section
         id="Runway-template--28035983671601__the_runway_wdM8BG"
@@ -398,30 +408,37 @@
       <div class="store-footer-wrap">
         <div class="store-footer-brand">
           <h2 id="store-footer-title">HAISEN <span class="brand-sep" aria-hidden="true">|</span> <span dir="rtl" lang="ar">هايسن — للملابس الرجالية</span></h2>
-          <p>Contemporary men’s casual &amp; winter wear curated in Baghdad. Half-zip pullovers, heavy knits, balloon-fit trousers, footwear, and winter essentials built in sizes M up to 3XL.</p>
-          <button type="button" class="footer-replay-btn" data-replay-intro>Replay Showroom Intro</button>
+          <p id="store-footer-desc">Contemporary men’s casual &amp; winter wear curated in Baghdad. Half-zip pullovers, heavy knits, balloon-fit trousers, footwear, and winter essentials built in sizes M up to 3XL.</p>
+          <div class="store-footer-btns">
+            <button type="button" class="footer-replay-btn" data-replay-intro>Replay Showroom Intro</button>
+            <button type="button" class="footer-replay-btn" id="footer-stores-btn">Browse Registered Stores</button>
+            <a href="/owner" class="footer-replay-btn" data-spa-link="/owner">Shop Owner Portal</a>
+            <a href="/platform" class="footer-replay-btn" data-spa-link="/platform">Platform Admin</a>
+          </div>
         </div>
         <dl class="store-footer-grid">
           <div class="store-footer-cell">
             <dt>Location</dt>
-            <dd>Al-Mansour, Al-Mutahhid Center (<span dir="rtl" lang="ar">مجمع المتحد سنتر</span>), next to Maxi Mall, Baghdad, Iraq.</dd>
+            <dd id="store-footer-location">Al-Mansour, Al-Mutahhid Center (<span dir="rtl" lang="ar">مجمع المتحد سنتر</span>), next to Maxi Mall, Baghdad, Iraq.</dd>
           </div>
           <div class="store-footer-cell">
             <dt>Phone Numbers</dt>
-            <dd><a href="tel:07732517586">07732517586</a> · <a href="tel:07727380894">07727380894</a></dd>
+            <dd id="store-footer-phones"><a href="tel:07732517586">07732517586</a> · <a href="tel:07727380894">07727380894</a></dd>
           </div>
           <div class="store-footer-cell">
             <dt>Iraq Delivery</dt>
-            <dd>Available across all governorates of Iraq, including Duhok.</dd>
+            <dd id="store-footer-delivery">Available across all governorates of Iraq, including Duhok.</dd>
           </div>
           <div class="store-footer-cell">
             <dt>Orders &amp; Booking</dt>
-            <dd>Direct message on social media or call/visit our Al-Mansour showroom.</dd>
+            <dd>Order directly online or via WhatsApp with automatic stock reservation.</dd>
           </div>
         </dl>
       </div>
     </section>
   </main>
+
+  <div id="portal-root" hidden></div>
 
   <dialog id="product-dialog" aria-labelledby="pd-title">
     <div class="pd-shell">
@@ -625,6 +642,17 @@
           </footer>
         </aside>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="stores-dialog" aria-labelledby="stores-dialog-title">
+    <div class="stores-shell">
+      <div class="bag-heading">
+        <h2 id="stores-dialog-title">Independent Fashion Storefronts</h2>
+        <button id="close-stores-dialog" type="button" aria-label="Close stores directory">×</button>
+      </div>
+      <p class="stores-sub">Select an active store on the platform to browse its private catalog, runway looks, and live inventory.</p>
+      <div id="stores-directory-list" class="stores-list"></div>
     </div>
   </dialog>
 
