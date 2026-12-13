@@ -18,6 +18,7 @@ import {
 } from '../db/schema.ts';
 import { ensureFlagshipSeeded } from './seedFlagship.ts';
 import { dispatchStoreOrderEmail, isEmailConfigured } from './emailService.ts';
+import { recordInventoryMovement } from './retailEngine.ts';
 
 class OrderError extends Error {
   status: number;
@@ -268,12 +269,19 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
           sizeLabel: productVariants.sizeLabel,
           colorName: productVariants.colorName,
           stockQty: productVariants.stockQty,
+          onHandQty: productVariants.onHandQty,
+          reservedQty: productVariants.reservedQty,
           variantAvailable: productVariants.isAvailable,
+          variantSellingPriceCents: productVariants.sellingPriceCents,
+          variantAvgCostCents: productVariants.avgCostCents,
+          variantCostCents: productVariants.costCents,
           productSlug: products.slug,
           sku: products.sku,
           productName: products.name,
           sellingPriceCents: products.sellingPriceCents,
           wholesaleCostCents: products.wholesaleCostCents,
+          discountPercent: products.discountPercent,
+          isArchived: products.isArchived,
           primaryImageUrl: products.primaryImageUrl,
           productAvailable: products.isAvailable,
           publicationStatus: products.publicationStatus
@@ -292,8 +300,10 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
 
       let totalQuantity = 0;
       let totalAmountCents = 0;
+      let totalDiscountCents = 0;
       let totalCostCents = 0;
       let hasAllCosts = true;
+      const shouldReserve = shopRow.orderConfirmPolicy !== 'manual_review';
 
       const preparedLines: Array<{
         productId: number;
@@ -321,6 +331,7 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
           );
         }
         if (
+          row.isArchived ||
           row.publicationStatus !== 'published' ||
           !row.productAvailable ||
           !row.variantAvailable
@@ -331,31 +342,69 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
             `${row.productName} (${row.sizeLabel} / ${row.colorName}) is currently unavailable.`
           );
         }
-        if (row.stockQty < qty) {
+
+        const baseOnHand =
+          row.onHandQty === 0 && row.reservedQty === 0 && row.stockQty > 0
+            ? row.stockQty
+            : row.onHandQty;
+        const availableQty = Math.max(0, Math.min(row.stockQty, baseOnHand - row.reservedQty));
+
+        if (availableQty < qty) {
           throw new OrderError(
             409,
             'INSUFFICIENT_STOCK',
-            row.stockQty <= 0
+            availableQty <= 0
               ? `${row.productName} (${row.sizeLabel} / ${row.colorName}) is sold out.`
-              : `Only ${row.stockQty} left for ${row.productName} (${row.sizeLabel} / ${row.colorName}).`
+              : `Only ${availableQty} left for ${row.productName} (${row.sizeLabel} / ${row.colorName}).`
           );
         }
 
-        const nextStock = row.stockQty - qty;
+        const nextReserved = row.reservedQty + qty;
+        const nextStock = Math.max(0, baseOnHand - nextReserved);
         await tx
           .update(productVariants)
           .set({
+            onHandQty: baseOnHand,
+            reservedQty: nextReserved,
             stockQty: nextStock,
             updatedAt: now
           })
           .where(and(eq(productVariants.id, vid), eq(productVariants.shopId, shopRow.id)));
 
-        const lineTotalCents = row.sellingPriceCents * qty;
+        const basePrice = row.variantSellingPriceCents ?? row.sellingPriceCents;
+        const discPct = Math.max(0, Math.min(90, row.discountPercent || 0));
+        const unitPriceCents =
+          discPct > 0 ? Math.round(basePrice * (1 - discPct / 100)) : basePrice;
+        totalDiscountCents += Math.max(0, basePrice - unitPriceCents) * qty;
+
+        const effectiveUnitCost =
+          row.variantAvgCostCents > 0
+            ? row.variantAvgCostCents
+            : row.variantCostCents ?? row.wholesaleCostCents;
+
+        await recordInventoryMovement(tx, {
+          shopId: shopRow.id,
+          productId: row.productId,
+          variantId: vid,
+          movementType: 'stock_correction',
+          bucket: 'reserved',
+          qtyBefore: row.reservedQty,
+          qtyDelta: qty,
+          qtyAfter: nextReserved,
+          unitCost: typeof effectiveUnitCost === 'number' ? effectiveUnitCost : 0,
+          reason: `Reserved for storefront order #${orderNumber}`,
+          actorUsername: 'storefront',
+          referenceType: 'order_number',
+          referenceId: orderNumber,
+          idempotencyKey: `reserve-${rawKey}-${vid}`
+        });
+
+        const lineTotalCents = unitPriceCents * qty;
         totalQuantity += qty;
         totalAmountCents += lineTotalCents;
 
-        if (typeof row.wholesaleCostCents === 'number') {
-          totalCostCents += row.wholesaleCostCents * qty;
+        if (typeof effectiveUnitCost === 'number') {
+          totalCostCents += effectiveUnitCost * qty;
         } else {
           hasAllCosts = false;
         }
@@ -369,8 +418,8 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
           sizeLabel: row.sizeLabel,
           colorName: row.colorName,
           quantity: qty,
-          unitPriceCents: row.sellingPriceCents,
-          unitCostCents: row.wholesaleCostCents,
+          unitPriceCents,
+          unitCostCents: typeof effectiveUnitCost === 'number' ? effectiveUnitCost : null,
           lineTotalCents,
           imageUrl: row.primaryImageUrl
         });
@@ -410,7 +459,7 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
           customerId: customerRow.id,
           orderNumber,
           idempotencyKey: rawKey,
-          status: 'confirmed',
+          status: shouldReserve ? 'confirmed' : 'pending',
           customerFullName: fullName,
           customerPhone: phone,
           governorate,
@@ -418,8 +467,19 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
           address,
           notes,
           totalQuantity,
+          discountCents: totalDiscountCents,
+          deliveryFeeCents: 0,
           totalAmountCents,
           totalCostCents: hasAllCosts ? totalCostCents : null,
+          paymentMethod: 'cod',
+          paymentStatus: 'unpaid',
+          paidAmountCents: 0,
+          fulfillmentStatus: shouldReserve ? 'reserved' : 'pending',
+          currency: shopRow.currency || 'IQD',
+          exchangeRateMicros: 1_000_000,
+          revenueRecognized: false,
+          cogsRecognized: false,
+          sourceChannel: 'storefront',
           baghdadTime,
           emailDelivered: false,
           deliveryProvider: 'none'
@@ -626,7 +686,7 @@ export function createStorefrontRouter(): express.Router {
           .from(shopCategories)
           .where(eq(shopCategories.shopId, shop.id))
           .orderBy(asc(shopCategories.sortOrder)),
-        // NOTE: wholesaleCostCents explicitly omitted from SELECT
+        // NOTE: wholesaleCostCents, costCents, avgCostCents explicitly omitted from SELECT
         db
           .select({
             id: products.id,
@@ -643,6 +703,9 @@ export function createStorefrontRouter(): express.Router {
             descriptionAr: products.descriptionAr,
             descriptionKu: products.descriptionKu,
             sellingPriceCents: products.sellingPriceCents,
+            discountPercent: products.discountPercent,
+            isFeatured: products.isFeatured,
+            isNewArrival: products.isNewArrival,
             primaryImageUrl: products.primaryImageUrl,
             isAvailable: products.isAvailable,
             sortOrder: products.sortOrder
@@ -652,7 +715,8 @@ export function createStorefrontRouter(): express.Router {
             and(
               eq(products.shopId, shop.id),
               eq(products.publicationStatus, 'published'),
-              eq(products.isAvailable, true)
+              eq(products.isAvailable, true),
+              eq(products.isArchived, false)
             )
           )
           .orderBy(asc(products.sortOrder), asc(products.id)),
@@ -676,6 +740,7 @@ export function createStorefrontRouter(): express.Router {
             colorName: productVariants.colorName,
             colorHex: productVariants.colorHex,
             stockQty: productVariants.stockQty,
+            sellingPriceCents: productVariants.sellingPriceCents,
             isAvailable: productVariants.isAvailable,
             sortOrder: productVariants.sortOrder
           })
@@ -748,20 +813,26 @@ export function createStorefrontRouter(): express.Router {
 
         const sizeSet: string[] = [];
         const colorMap = new Map<string, string>();
+        const discPct = Math.max(0, Math.min(90, p.discountPercent || 0));
         const formattedVars = pVars.map((v) => {
           if (!sizeSet.includes(v.sizeLabel)) sizeSet.push(v.sizeLabel);
           if (!colorMap.has(v.colorName)) colorMap.set(v.colorName, v.colorHex);
           const inStock = v.isAvailable && v.stockQty > 0;
+          const vBase = v.sellingPriceCents ?? p.sellingPriceCents;
+          const vFinal = discPct > 0 ? Math.round(vBase * (1 - discPct / 100)) : vBase;
           return {
             id: v.id,
             a: inStock,
             stockQty: v.stockQty,
+            price: Number((vFinal / storeFactor).toFixed(storeDecimals)),
             o: [v.sizeLabel, v.colorName],
             hex: v.colorHex
           };
         });
 
         const totalStock = pVars.reduce((acc, v) => acc + (v.isAvailable ? Math.max(0, v.stockQty) : 0), 0);
+        const finalPriceCents =
+          discPct > 0 ? Math.round(p.sellingPriceCents * (1 - discPct / 100)) : p.sellingPriceCents;
 
         return {
           dbId: p.id,
@@ -773,8 +844,13 @@ export function createStorefrontRouter(): express.Router {
           category: p.categorySlug,
           subCategory: p.subCategory,
           type: p.brandLabel || shop.name,
-          price: Number((p.sellingPriceCents / storeFactor).toFixed(storeDecimals)),
-          badge: p.badge || '',
+          price: Number((finalPriceCents / storeFactor).toFixed(storeDecimals)),
+          originalPrice:
+            discPct > 0 ? Number((p.sellingPriceCents / storeFactor).toFixed(storeDecimals)) : undefined,
+          discountPercent: discPct,
+          isFeatured: p.isFeatured,
+          isNewArrival: p.isNewArrival,
+          badge: p.badge || (p.isNewArrival ? 'New Arrival' : p.isFeatured ? 'Featured' : ''),
           description: p.description,
           descriptionAr: p.descriptionAr || '',
           descriptionKu: p.descriptionKu || '',

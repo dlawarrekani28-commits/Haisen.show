@@ -1,20 +1,27 @@
 import express from 'express';
 import type { Response } from 'express';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lte } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   customers,
+  expenses,
   garmentRenderAssets,
+  inventoryMovements,
   orderItems,
   orders,
   productImages,
   products,
   productVariants,
+  purchaseOrderItems,
+  purchaseOrders,
+  returnItems,
+  returns,
   runwayModels,
   runwayPins,
   shopAccounts,
   shopCategories,
-  shops
+  shops,
+  suppliers
 } from '../db/schema.ts';
 import {
   clearOwnerSessionCookie,
@@ -26,6 +33,12 @@ import {
   type AuthedRequest
 } from './auth.ts';
 import { sanitizePublicAssetUrl, saveShopMediaDataUrl } from './mediaUpload.ts';
+import { attachOwnerRetailRoutes, resolveDateRange } from './ownerRetailRoutes.ts';
+import {
+  ensureShopInitialized,
+  recordInventoryMovement,
+  transitionOrderLifecycle
+} from './retailEngine.ts';
 import { ensureFlagshipSeeded } from './seedFlagship.ts';
 
 // Simple in-memory login throttle per IP + username
@@ -171,10 +184,12 @@ export function createOwnerRouter(): express.Router {
 
   // Everything below strictly requires authenticated active Shop Owner
   router.use(requireShopOwner);
+  attachOwnerRetailRoutes(router);
 
   router.get('/me', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
+      await ensureShopInitialized(shopId);
       const [shop] = await db.select().from(shops).where(eq(shops.id, shopId)).limit(1);
       if (!shop) {
         res.status(404).json({ error: 'Shop not found.' });
@@ -214,7 +229,10 @@ export function createOwnerRouter(): express.Router {
           })(),
           whatsappNumber: shop.whatsappNumber,
           orderEmail: shop.orderEmail,
-          currency: shop.currency
+          currency: shop.currency,
+          costingMethod: shop.costingMethod,
+          orderConfirmPolicy: shop.orderConfirmPolicy,
+          usdRateIqd: shop.usdRateIqd
         }
       });
     } catch (err) {
@@ -303,6 +321,16 @@ export function createOwnerRouter(): express.Router {
           .slice(0, 4);
         updates.phonesJson = JSON.stringify(cleanPhones);
       }
+      if (body['costingMethod'] === 'weighted_average' || body['costingMethod'] === 'fifo') {
+        updates.costingMethod = body['costingMethod'];
+      }
+      if (body['orderConfirmPolicy'] === 'confirm_reserve' || body['orderConfirmPolicy'] === 'manual_review') {
+        updates.orderConfirmPolicy = body['orderConfirmPolicy'];
+      }
+      if (body['usdRateIqd'] !== undefined) {
+        const r = Math.round(Number(body['usdRateIqd']));
+        if (Number.isFinite(r) && r > 0) updates.usdRateIqd = r;
+      }
 
       const [updated] = await db
         .update(shops)
@@ -365,66 +393,196 @@ export function createOwnerRouter(): express.Router {
     }
   });
 
-  // Overview KPIs (Strictly scoped to req.owner.shopId)
+  // Overview KPIs (Strictly scoped to req.owner.shopId & real DB transactions)
   router.get('/overview', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
-      const [meta, prodRows, varRows, orderRows, custRows] = await Promise.all([
-        getShopCurrencyMeta(shopId),
-        db
-          .select({
-            id: products.id,
-            publicationStatus: products.publicationStatus,
-            isAvailable: products.isAvailable
-          })
-          .from(products)
-          .where(eq(products.shopId, shopId)),
-        db
-          .select({
-            stockQty: productVariants.stockQty,
-            isAvailable: productVariants.isAvailable
-          })
-          .from(productVariants)
-          .where(eq(productVariants.shopId, shopId)),
-        db
-          .select({
-            status: orders.status,
-            totalAmountCents: orders.totalAmountCents,
-            totalCostCents: orders.totalCostCents
-          })
-          .from(orders)
-          .where(eq(orders.shopId, shopId)),
-        db
-          .select({ id: customers.id })
-          .from(customers)
-          .where(eq(customers.shopId, shopId))
-      ]);
+      await ensureShopInitialized(shopId);
+      const { preset, start, end } = resolveDateRange(req.query as Record<string, unknown>);
+      const now = new Date();
+      const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      const startMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
 
-      const activeOrders = orderRows.filter((o) => o.status !== 'cancelled');
-      const totalRevenueCents = activeOrders.reduce((s, o) => s + o.totalAmountCents, 0);
-      const trackedCostOrders = activeOrders.filter((o) => typeof o.totalCostCents === 'number');
-      const totalCostCents = trackedCostOrders.reduce((s, o) => s + (o.totalCostCents || 0), 0);
+      const [meta, prodRows, varRows, allOrders, poRows, expRows, movRows, custRows, supRows, retRows] =
+        await Promise.all([
+          getShopCurrencyMeta(shopId),
+          db.select().from(products).where(eq(products.shopId, shopId)),
+          db.select().from(productVariants).where(eq(productVariants.shopId, shopId)),
+          db
+            .select()
+            .from(orders)
+            .where(eq(orders.shopId, shopId))
+            .orderBy(desc(orders.createdAt)),
+          db
+            .select()
+            .from(purchaseOrders)
+            .where(eq(purchaseOrders.shopId, shopId))
+            .orderBy(desc(purchaseOrders.createdAt)),
+          db
+            .select()
+            .from(expenses)
+            .where(eq(expenses.shopId, shopId))
+            .orderBy(desc(expenses.expenseDate), desc(expenses.id)),
+          db
+            .select()
+            .from(inventoryMovements)
+            .where(eq(inventoryMovements.shopId, shopId))
+            .orderBy(desc(inventoryMovements.createdAt), desc(inventoryMovements.id))
+            .limit(12),
+          db.select({ id: customers.id }).from(customers).where(eq(customers.shopId, shopId)),
+          db.select({ id: suppliers.id, name: suppliers.name }).from(suppliers).where(eq(suppliers.shopId, shopId)),
+          db.select().from(returns).where(eq(returns.shopId, shopId))
+        ]);
+
+      const activeProds = prodRows.filter((p) => !p.isArchived);
+      const activeProdMap = new Map(activeProds.map((p) => [p.id, p]));
+      const prodMapAll = new Map(prodRows.map((p) => [p.id, p]));
+      const supMap = new Map(supRows.map((s) => [s.id, s.name]));
+
+      const nonCancelledOrders = allOrders.filter((o) => o.status !== 'cancelled');
+      const periodOrders = nonCancelledOrders.filter((o) => o.createdAt >= start && o.createdAt <= end);
+      const todayOrders = nonCancelledOrders.filter((o) => o.createdAt >= startToday);
+      const monthOrders = nonCancelledOrders.filter((o) => o.createdAt >= startMonth);
+
+      const totalSalesTodayCents = todayOrders.reduce((s, o) => s + o.totalAmountCents, 0);
+      const totalSalesMonthCents = monthOrders.reduce((s, o) => s + o.totalAmountCents, 0);
+      const periodSalesCents = periodOrders.reduce((s, o) => s + o.totalAmountCents, 0);
+
+      const periodReturnsCents = retRows
+        .filter((r) => r.returnType === 'customer_return' && r.createdAt >= start && r.createdAt <= end)
+        .reduce((s, r) => s + r.refundAmount, 0);
+      const periodCogsCents = periodOrders.reduce((s, o) => s + (o.totalCostCents || 0), 0);
+
+      const activePos = poRows.filter((po) => po.status !== 'cancelled' && po.status !== 'draft');
+      const periodPos = activePos.filter((po) => po.createdAt >= start && po.createdAt <= end);
+      const totalPurchasesCents = periodPos.reduce((s, po) => s + po.totalAmount, 0);
+
+      const activeExpenses = expRows.filter((e) => e.status === 'active');
+      const periodExpenses = activeExpenses.filter(
+        (e) => e.expenseDate >= start && e.expenseDate <= end
+      );
+      const totalExpensesCents = periodExpenses.reduce((s, e) => s + e.baseAmount, 0);
+
+      const netSalesPeriodCents = Math.max(0, periodSalesCents - periodReturnsCents);
+      const grossProfitCents = netSalesPeriodCents - periodCogsCents;
+      const netProfitCents = grossProfitCents - totalExpensesCents;
+
+      let totalInventoryValueCents = 0;
+      let totalUnitsInStock = 0;
+      let totalAvailableUnits = 0;
+      let incomingStockUnits = 0;
+      let lowStockVariants = 0;
+      let outOfStockVariants = 0;
+      const lowProdIds = new Set<number>();
+      const outProdIds = new Set<number>();
+
+      for (const v of varRows) {
+        const p = activeProdMap.get(v.productId);
+        if (!p) continue;
+        const unitCost = v.avgCostCents || v.costCents || p.wholesaleCostCents || 0;
+        const onHand = v.onHandQty === 0 && v.reservedQty === 0 && v.stockQty > 0 ? v.stockQty : v.onHandQty;
+        totalUnitsInStock += onHand;
+        totalAvailableUnits += v.stockQty;
+        incomingStockUnits += v.incomingQty;
+        totalInventoryValueCents += onHand * unitCost;
+
+        const minLvl = Math.max(1, v.minStockLevel || p.minStockLevel || 3);
+        if (!v.isAvailable || v.stockQty <= 0) {
+          outOfStockVariants += 1;
+          outProdIds.add(p.id);
+        } else if (v.stockQty <= minLvl) {
+          lowStockVariants += 1;
+          lowProdIds.add(p.id);
+        }
+      }
+
+      const outstandingSupplierCents = activePos.reduce(
+        (s, po) => s + Math.max(0, po.totalAmount - po.paidAmount),
+        0
+      );
+      const outstandingCustomerCents = nonCancelledOrders.reduce(
+        (s, o) => s + Math.max(0, o.totalAmountCents - (o.paidAmountCents || 0)),
+        0
+      );
+
+      const trackedCostOrders = periodOrders.filter((o) => typeof o.totalCostCents === 'number');
+      const totalTrackedCostCents = trackedCostOrders.reduce((s, o) => s + (o.totalCostCents || 0), 0);
+
+      const toAmt = (v: number) => Number((v / meta.factor).toFixed(meta.decimals));
 
       res.json({
         overview: {
-          totalProducts: prodRows.length,
-          publishedProducts: prodRows.filter((p) => p.publicationStatus === 'published' && p.isAvailable).length,
-          totalVariants: varRows.length,
-          lowStockVariants: varRows.filter((v) => v.isAvailable && v.stockQty > 0 && v.stockQty <= 3).length,
-          outOfStockVariants: varRows.filter((v) => !v.isAvailable || v.stockQty === 0).length,
-          totalOrders: orderRows.length,
+          preset,
+          from: start.toISOString(),
+          to: end.toISOString(),
+          totalSalesToday: toAmt(totalSalesTodayCents),
+          totalSalesThisMonth: toAmt(totalSalesMonthCents),
+          periodSales: toAmt(periodSalesCents),
+          totalPurchases: toAmt(totalPurchasesCents),
+          totalExpenses: toAmt(totalExpensesCents),
+          totalCogs: toAmt(periodCogsCents),
+          grossProfit: toAmt(grossProfitCents),
+          netProfit: toAmt(netProfitCents),
+          totalInventoryValue: toAmt(totalInventoryValueCents),
+          numberOfProducts: activeProds.length,
+          totalProducts: activeProds.length,
+          publishedProducts: activeProds.filter((p) => p.publicationStatus === 'published' && p.isAvailable).length,
+          totalVariants: varRows.filter((v) => activeProdMap.has(v.productId)).length,
+          totalUnitsInStock,
+          totalAvailableUnits,
+          lowStockProducts: lowProdIds.size,
+          outOfStockProducts: outProdIds.size,
+          lowStockVariants,
+          outOfStockVariants,
+          incomingStockUnits,
+          outstandingSupplierPayments: toAmt(outstandingSupplierCents),
+          outstandingCustomerPayments: toAmt(outstandingCustomerCents),
+          totalOrders: periodOrders.length,
           totalCustomers: custRows.length,
-          totalRevenue: Number((totalRevenueCents / meta.factor).toFixed(meta.decimals)),
-          totalTrackedCost: Number((totalCostCents / meta.factor).toFixed(meta.decimals)),
+          totalRevenue: toAmt(periodSalesCents),
+          totalTrackedCost: toAmt(totalTrackedCostCents),
           estimatedProfit:
-            trackedCostOrders.length > 0
-              ? Number(
-                  (
-                    (trackedCostOrders.reduce((s, o) => s + o.totalAmountCents, 0) - totalCostCents) /
-                    meta.factor
-                  ).toFixed(meta.decimals)
-                )
-              : null
+            trackedCostOrders.length > 0 ? toAmt(grossProfitCents) : null,
+          recentOrders: allOrders.slice(0, 6).map((o) => ({
+            id: o.id,
+            orderNumber: o.orderNumber,
+            customerFullName: o.customerFullName,
+            governorate: o.governorate,
+            status: o.status,
+            paymentStatus: o.paymentStatus,
+            totalQuantity: o.totalQuantity,
+            totalAmount: toAmt(o.totalAmountCents),
+            createdAt: o.createdAt.toISOString()
+          })),
+          recentPurchases: poRows.slice(0, 6).map((po) => ({
+            id: po.id,
+            poNumber: po.poNumber,
+            supplierName: supMap.get(po.supplierId) || 'Supplier',
+            status: po.status,
+            paymentStatus: po.paymentStatus,
+            totalAmount: toAmt(po.totalAmount),
+            createdAt: po.createdAt.toISOString()
+          })),
+          recentExpenses: expRows.slice(0, 6).map((e) => ({
+            id: e.id,
+            expenseNumber: e.expenseNumber,
+            category: e.category,
+            description: e.description,
+            status: e.status,
+            baseAmount: toAmt(e.baseAmount),
+            expenseDate: e.expenseDate.toISOString()
+          })),
+          recentMovements: movRows.slice(0, 8).map((m) => ({
+            id: m.id,
+            productName: prodMapAll.get(m.productId)?.name || 'Product',
+            movementType: m.movementType,
+            bucket: m.bucket,
+            qtyDelta: m.qtyDelta,
+            qtyAfter: m.qtyAfter,
+            reason: m.reason,
+            actorUsername: m.actorUsername,
+            createdAt: m.createdAt.toISOString()
+          }))
         }
       });
     } catch (err) {
@@ -451,10 +609,11 @@ export function createOwnerRouter(): express.Router {
     }
   });
 
-  // Owner Products CRUD (Includes private wholesaleCostCents & full variant stock)
+  // Owner Products CRUD (Includes private wholesaleCostCents, multi-bucket stock, CSV import/export, safe archive)
   router.get('/products', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
+      await ensureShopInitialized(shopId);
       const [meta, cats, prodRows, imgRows, varRows] = await Promise.all([
         getShopCurrencyMeta(shopId),
         db
@@ -493,6 +652,8 @@ export function createOwnerRouter(): express.Router {
         varsByProd.set(v.productId, arr);
       }
 
+      const toAmt = (v: number) => Number((v / meta.factor).toFixed(meta.decimals));
+
       res.json({
         categories: cats,
         products: prodRows.map((p) => {
@@ -502,20 +663,24 @@ export function createOwnerRouter(): express.Router {
             id: p.id,
             slug: p.slug,
             sku: p.sku,
+            barcode: p.barcode || '',
             name: p.name,
             nameAr: p.nameAr || '',
             nameKu: p.nameKu || '',
             categorySlug: p.categorySlug,
             subCategory: p.subCategory,
+            brandLabel: p.brandLabel || '',
             badge: p.badge,
             description: p.description,
             descriptionAr: p.descriptionAr || '',
             descriptionKu: p.descriptionKu || '',
-            sellingPrice: Number((p.sellingPriceCents / meta.factor).toFixed(meta.decimals)),
-            wholesaleCost:
-              typeof p.wholesaleCostCents === 'number'
-                ? Number((p.wholesaleCostCents / meta.factor).toFixed(meta.decimals))
-                : null,
+            sellingPrice: toAmt(p.sellingPriceCents),
+            wholesaleCost: typeof p.wholesaleCostCents === 'number' ? toAmt(p.wholesaleCostCents) : null,
+            minStockLevel: p.minStockLevel,
+            isFeatured: p.isFeatured,
+            isNewArrival: p.isNewArrival,
+            discountPercent: p.discountPercent,
+            isArchived: p.isArchived,
             primaryImageUrl: p.primaryImageUrl,
             images: pImgs.map((im) => ({
               id: im.id,
@@ -530,12 +695,27 @@ export function createOwnerRouter(): express.Router {
               colorName: v.colorName,
               colorHex: v.colorHex,
               variantSku: v.variantSku,
+              barcode: v.barcode || '',
               stockQty: v.stockQty,
+              onHandQty: v.onHandQty,
+              reservedQty: v.reservedQty,
+              incomingQty: v.incomingQty,
+              damagedQty: v.damagedQty,
+              returnedInspectQty: v.returnedInspectQty,
+              minStockLevel: v.minStockLevel,
+              cost: typeof v.costCents === 'number' ? toAmt(v.costCents) : null,
+              sellingPrice: typeof v.sellingPriceCents === 'number' ? toAmt(v.sellingPriceCents) : null,
+              avgCost: toAmt(v.avgCostCents || v.costCents || p.wholesaleCostCents || 0),
               isAvailable: v.isAvailable
             })),
             isAvailable: p.isAvailable,
             publicationStatus: p.publicationStatus,
             totalStock: pVars.reduce((s, v) => s + (v.isAvailable ? v.stockQty : 0), 0),
+            physicalStock: pVars.reduce((s, v) => s + v.onHandQty, 0),
+            reservedStock: pVars.reduce((s, v) => s + v.reservedQty, 0),
+            incomingStock: pVars.reduce((s, v) => s + v.incomingQty, 0),
+            damagedStock: pVars.reduce((s, v) => s + v.damagedQty, 0),
+            returnedInspectStock: pVars.reduce((s, v) => s + v.returnedInspectQty, 0),
             updatedAt: p.updatedAt.toISOString()
           };
         })
@@ -546,17 +726,161 @@ export function createOwnerRouter(): express.Router {
     }
   });
 
+  // Bulk CSV Import for products + variants (creates products and logs initial_stock movements)
+  router.post('/products/import-csv', async (req: AuthedRequest, res: Response) => {
+    try {
+      const shopId = req.owner!.shopId;
+      await ensureShopInitialized(shopId);
+      const body = (req.body || {}) as Record<string, unknown>;
+      const rows = Array.isArray(body['rows']) ? body['rows'] : [];
+      if (rows.length === 0) {
+        res.status(400).json({ error: 'No product rows provided for CSV import.' });
+        return;
+      }
+
+      const meta = await getShopCurrencyMeta(shopId);
+      let importedCount = 0;
+
+      await db.transaction(async (tx) => {
+        for (const raw of rows.slice(0, 200)) {
+          if (!raw || typeof raw !== 'object') continue;
+          const r = raw as Record<string, unknown>;
+          const name = typeof r['name'] === 'string' ? r['name'].trim().slice(0, 120) : '';
+          if (!name) continue;
+          const nameAr = typeof r['nameAr'] === 'string' ? r['nameAr'].trim().slice(0, 140) : '';
+          const nameKu = typeof r['nameKu'] === 'string' ? r['nameKu'].trim().slice(0, 140) : '';
+          const skuRaw = typeof r['sku'] === 'string' ? r['sku'].trim().slice(0, 48) : '';
+          const barcode = typeof r['barcode'] === 'string' ? r['barcode'].trim().slice(0, 64) : '';
+          const categorySlug = slugify(String(r['categorySlug'] || 'more')) || 'more';
+          const subCategory = typeof r['subCategory'] === 'string' ? r['subCategory'].trim().slice(0, 80) : '';
+          const brandLabel =
+            typeof r['brandLabel'] === 'string' && r['brandLabel'].trim()
+              ? r['brandLabel'].trim().slice(0, 80)
+              : req.owner!.shopName;
+          const sellingPriceNum = Math.max(1, Number(r['sellingPrice']) || 0);
+          const wholesaleNum = r['wholesaleCost'] !== undefined && r['wholesaleCost'] !== '' ? Math.max(0, Number(r['wholesaleCost']) || 0) : null;
+          const minStockLevel = Math.max(1, Math.floor(Number(r['minStockLevel']) || 3));
+          const stockQty = Math.max(0, Math.floor(Number(r['stockQty']) || 0));
+          const sizeLabel = typeof r['sizeLabel'] === 'string' && r['sizeLabel'].trim() ? r['sizeLabel'].trim().slice(0, 24) : 'M';
+          const colorName = typeof r['colorName'] === 'string' && r['colorName'].trim() ? r['colorName'].trim().slice(0, 40) : 'Black';
+          const img =
+            sanitizePublicAssetUrl(typeof r['imageUrl'] === 'string' ? r['imageUrl'] : '') ||
+            '/assets/look-01-640.jpg';
+
+          const unique = `${Date.now().toString(36).slice(-4)}-${importedCount + 1}`;
+          const sku = skuRaw || `CSV-${unique.toUpperCase()}`;
+          const slug = `${slugify(name) || 'item'}-${unique}`;
+
+          await tx
+            .insert(shopCategories)
+            .values({
+              shopId,
+              slug: categorySlug,
+              label: categorySlug.charAt(0).toUpperCase() + categorySlug.slice(1),
+              sortOrder: 99
+            })
+            .onConflictDoNothing();
+
+          const sellingCents = Math.round(sellingPriceNum * meta.factor);
+          const costCents = wholesaleNum !== null ? Math.round(wholesaleNum * meta.factor) : null;
+
+          const [prod] = await tx
+            .insert(products)
+            .values({
+              shopId,
+              slug,
+              sku,
+              barcode,
+              name,
+              nameAr,
+              nameKu,
+              categorySlug,
+              subCategory,
+              brandLabel,
+              sellingPriceCents: sellingCents,
+              wholesaleCostCents: costCents,
+              minStockLevel,
+              primaryImageUrl: img,
+              isAvailable: true,
+              publicationStatus: 'published'
+            })
+            .onConflictDoNothing()
+            .returning();
+
+          if (!prod) continue;
+          await tx.insert(productImages).values({
+            shopId,
+            productId: prod.id,
+            url: img,
+            colorName,
+            altText: name,
+            isPrimary: true,
+            sortOrder: 0
+          });
+          const [createdVar] = await tx
+            .insert(productVariants)
+            .values({
+              shopId,
+              productId: prod.id,
+              sizeLabel,
+              colorName,
+              colorHex: '#18181b',
+              variantSku: `${sku}-${sizeLabel}-1`,
+              barcode,
+              stockQty,
+              onHandQty: stockQty,
+              avgCostCents: costCents || 0,
+              costCents,
+              minStockLevel,
+              isAvailable: true
+            })
+            .returning();
+
+          if (stockQty > 0) {
+            await recordInventoryMovement(tx, {
+              shopId,
+              productId: prod.id,
+              variantId: createdVar.id,
+              movementType: 'initial_stock',
+              bucket: 'on_hand',
+              qtyBefore: 0,
+              qtyDelta: stockQty,
+              qtyAfter: stockQty,
+              unitCost: costCents || 0,
+              reason: 'CSV product import',
+              actorUsername: req.owner!.username,
+              referenceType: 'csv_import',
+              referenceId: String(prod.id)
+            });
+          }
+          importedCount += 1;
+        }
+      });
+
+      res.status(201).json({ ok: true, importedCount });
+    } catch (err) {
+      console.error('CSV import failed:', err);
+      res.status(500).json({ error: 'Failed to import CSV products.' });
+    }
+  });
+
   router.post('/products', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
+      await ensureShopInitialized(shopId);
       const body = (req.body || {}) as Record<string, unknown>;
 
       const name = typeof body['name'] === 'string' ? body['name'].trim().slice(0, 120) : '';
       const nameAr = typeof body['nameAr'] === 'string' ? body['nameAr'].trim().slice(0, 140) : '';
       const nameKu = typeof body['nameKu'] === 'string' ? body['nameKu'].trim().slice(0, 140) : '';
       const skuRaw = typeof body['sku'] === 'string' ? body['sku'].trim().slice(0, 48) : '';
+      const barcode = typeof body['barcode'] === 'string' ? body['barcode'].trim().slice(0, 64) : '';
       const categorySlug = slugify(typeof body['categorySlug'] === 'string' ? body['categorySlug'] : 'more') || 'more';
       const subCategory = typeof body['subCategory'] === 'string' ? body['subCategory'].trim().slice(0, 80) : '';
+      const brandLabel =
+        typeof body['brandLabel'] === 'string' && body['brandLabel'].trim()
+          ? body['brandLabel'].trim().slice(0, 80)
+          : req.owner!.shopName;
       const badge = typeof body['badge'] === 'string' ? body['badge'].trim().slice(0, 40) : '';
       const description = typeof body['description'] === 'string' ? body['description'].trim().slice(0, 1200) : '';
       const descriptionAr = typeof body['descriptionAr'] === 'string' ? body['descriptionAr'].trim().slice(0, 1400) : '';
@@ -567,6 +891,10 @@ export function createOwnerRouter(): express.Router {
         wholesaleRaw === null || wholesaleRaw === undefined || wholesaleRaw === ''
           ? null
           : Number(wholesaleRaw);
+      const minStockLevel = Math.max(0, Math.min(10000, Math.floor(Number(body['minStockLevel'] ?? 3) || 3)));
+      const isFeatured = body['isFeatured'] === true;
+      const isNewArrival = body['isNewArrival'] === true;
+      const discountPercent = Math.max(0, Math.min(95, Math.floor(Number(body['discountPercent']) || 0)));
       const publicationStatus =
         body['publicationStatus'] === 'draft' || body['publicationStatus'] === 'archived'
           ? String(body['publicationStatus'])
@@ -625,7 +953,12 @@ export function createOwnerRouter(): express.Router {
         sizeLabel: string;
         colorName: string;
         colorHex: string;
+        variantSku: string;
+        barcode: string;
         stockQty: number;
+        costCents: number | null;
+        sellingPriceCents: number | null;
+        minStockLevel: number;
         isAvailable: boolean;
       }> = [];
 
@@ -637,11 +970,27 @@ export function createOwnerRouter(): express.Router {
         const colorHexRaw = typeof r['colorHex'] === 'string' ? r['colorHex'].trim() : '#1c1c1e';
         const colorHex = /^#[0-9a-fA-F]{3,8}$/.test(colorHexRaw) ? colorHexRaw : '#1c1c1e';
         const stockQty = Math.max(0, Math.min(100000, Math.floor(Number(r['stockQty']) || 0)));
+        const variantSku = typeof r['variantSku'] === 'string' ? r['variantSku'].trim().slice(0, 64) : '';
+        const vBarcode = typeof r['barcode'] === 'string' ? r['barcode'].trim().slice(0, 64) : '';
+        const vCost = r['cost'] !== null && r['cost'] !== undefined && r['cost'] !== '' ? Math.round(Math.max(0, Number(r['cost']) || 0) * meta.factor) : null;
+        const vSelling = r['sellingPrice'] !== null && r['sellingPrice'] !== undefined && r['sellingPrice'] !== '' ? Math.round(Math.max(1, Number(r['sellingPrice']) || 0) * meta.factor) : null;
+        const vMin = Math.max(0, Math.min(10000, Math.floor(Number(r['minStockLevel'] ?? minStockLevel) || minStockLevel)));
         const varAvail = r['isAvailable'] !== false;
         const key = `${sizeLabel.toLowerCase()}::${colorName.toLowerCase()}`;
         if (seenVarKey.has(key)) continue;
         seenVarKey.add(key);
-        cleanVariants.push({ sizeLabel, colorName, colorHex, stockQty, isAvailable: varAvail });
+        cleanVariants.push({
+          sizeLabel,
+          colorName,
+          colorHex,
+          variantSku,
+          barcode: vBarcode,
+          stockQty,
+          costCents: vCost,
+          sellingPriceCents: vSelling,
+          minStockLevel: vMin,
+          isAvailable: varAvail
+        });
       }
 
       if (cleanVariants.length === 0) {
@@ -653,9 +1002,9 @@ export function createOwnerRouter(): express.Router {
       const uniqueSuffix = Date.now().toString(36).slice(-4);
       const slug = `${baseSlug}-${uniqueSuffix}`;
       const sku = skuRaw || `SKU-${uniqueSuffix.toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
+      const prodWholesaleCents = wholesalePriceNum !== null ? Math.round(wholesalePriceNum * meta.factor) : null;
 
       const created = await db.transaction(async (tx) => {
-        // Ensure category exists for this shop
         await tx
           .insert(shopCategories)
           .values({
@@ -672,19 +1021,24 @@ export function createOwnerRouter(): express.Router {
             shopId,
             slug,
             sku,
+            barcode,
             name,
             nameAr,
             nameKu,
             categorySlug,
             subCategory,
-            brandLabel: req.owner!.shopName,
+            brandLabel,
             badge,
             description,
             descriptionAr,
             descriptionKu,
             sellingPriceCents: Math.round(sellingPriceNum * meta.factor),
-            wholesaleCostCents:
-              wholesalePriceNum !== null ? Math.round(wholesalePriceNum * meta.factor) : null,
+            wholesaleCostCents: prodWholesaleCents,
+            minStockLevel,
+            isFeatured,
+            isNewArrival,
+            discountPercent,
+            isArchived: publicationStatus === 'archived',
             primaryImageUrl,
             isAvailable,
             publicationStatus,
@@ -706,24 +1060,60 @@ export function createOwnerRouter(): express.Router {
           }))
         );
 
-        await tx.insert(productVariants).values(
-          cleanVariants.map((v, idx) => ({
-            shopId,
-            productId: prod.id,
-            sizeLabel: v.sizeLabel,
-            colorName: v.colorName,
-            colorHex: v.colorHex,
-            variantSku: `${sku}-${v.sizeLabel.replace(/\s+/g, '')}-${idx + 1}`,
-            stockQty: v.stockQty,
-            isAvailable: v.isAvailable,
-            sortOrder: idx
-          }))
-        );
+        const insertedVars = await tx
+          .insert(productVariants)
+          .values(
+            cleanVariants.map((v, idx) => {
+              const effCost = v.costCents ?? prodWholesaleCents ?? 0;
+              return {
+                shopId,
+                productId: prod.id,
+                sizeLabel: v.sizeLabel,
+                colorName: v.colorName,
+                colorHex: v.colorHex,
+                variantSku: v.variantSku || `${sku}-${v.sizeLabel.replace(/\s+/g, '')}-${idx + 1}`,
+                barcode: v.barcode,
+                stockQty: v.stockQty,
+                onHandQty: v.stockQty,
+                reservedQty: 0,
+                incomingQty: 0,
+                damagedQty: 0,
+                returnedInspectQty: 0,
+                minStockLevel: v.minStockLevel,
+                costCents: v.costCents,
+                sellingPriceCents: v.sellingPriceCents,
+                avgCostCents: effCost,
+                isAvailable: v.isAvailable,
+                sortOrder: idx
+              };
+            })
+          )
+          .returning();
+
+        for (const iv of insertedVars) {
+          if (iv.onHandQty > 0) {
+            await recordInventoryMovement(tx, {
+              shopId,
+              productId: prod.id,
+              variantId: iv.id,
+              movementType: 'initial_stock',
+              bucket: 'on_hand',
+              qtyBefore: 0,
+              qtyDelta: iv.onHandQty,
+              qtyAfter: iv.onHandQty,
+              unitCost: iv.avgCostCents || prodWholesaleCents || 0,
+              reason: `Initial stock on product creation (${sku})`,
+              actorUsername: req.owner!.username,
+              referenceType: 'product',
+              referenceId: String(prod.id)
+            });
+          }
+        }
 
         return prod;
       });
 
-      res.status(201).json({ ok: true, productId: created.id, slug: created.slug });
+      res.status(201).json({ ok: true, productId: created.id, slug: created.slug, sku: created.sku });
     } catch (err) {
       console.error('Owner create product error:', err);
       res.status(500).json({ error: 'Could not create product. Ensure SKU is unique.' });
@@ -767,11 +1157,17 @@ export function createOwnerRouter(): express.Router {
       if (typeof body['sku'] === 'string' && body['sku'].trim()) {
         updates.sku = body['sku'].trim().slice(0, 48);
       }
+      if (typeof body['barcode'] === 'string') {
+        updates.barcode = body['barcode'].trim().slice(0, 64);
+      }
       if (typeof body['categorySlug'] === 'string' && body['categorySlug'].trim()) {
         updates.categorySlug = slugify(body['categorySlug']) || existing.categorySlug;
       }
       if (typeof body['subCategory'] === 'string') {
         updates.subCategory = body['subCategory'].trim().slice(0, 80);
+      }
+      if (typeof body['brandLabel'] === 'string') {
+        updates.brandLabel = body['brandLabel'].trim().slice(0, 80);
       }
       if (typeof body['badge'] === 'string') {
         updates.badge = body['badge'].trim().slice(0, 40);
@@ -807,6 +1203,15 @@ export function createOwnerRouter(): express.Router {
           updates.wholesaleCostCents = Math.round(wc * meta.factor);
         }
       }
+      if (body['minStockLevel'] !== undefined) {
+        updates.minStockLevel = Math.max(0, Math.min(10000, Math.floor(Number(body['minStockLevel']) || 3)));
+      }
+      if (typeof body['isFeatured'] === 'boolean') updates.isFeatured = body['isFeatured'];
+      if (typeof body['isNewArrival'] === 'boolean') updates.isNewArrival = body['isNewArrival'];
+      if (body['discountPercent'] !== undefined) {
+        updates.discountPercent = Math.max(0, Math.min(95, Math.floor(Number(body['discountPercent']) || 0)));
+      }
+      if (typeof body['isArchived'] === 'boolean') updates.isArchived = body['isArchived'];
       if (typeof body['isAvailable'] === 'boolean') {
         updates.isAvailable = body['isAvailable'];
       }
@@ -816,6 +1221,7 @@ export function createOwnerRouter(): express.Router {
         body['publicationStatus'] === 'archived'
       ) {
         updates.publicationStatus = body['publicationStatus'];
+        updates.isArchived = body['publicationStatus'] === 'archived';
       }
       if (typeof body['primaryImageUrl'] === 'string') {
         const safeUrl = sanitizePublicAssetUrl(body['primaryImageUrl']);
@@ -880,29 +1286,83 @@ export function createOwnerRouter(): express.Router {
             const colorName = typeof r['colorName'] === 'string' ? r['colorName'].trim().slice(0, 40) : 'Standard';
             const colorHexRaw = typeof r['colorHex'] === 'string' ? r['colorHex'].trim() : '#1c1c1e';
             const colorHex = /^#[0-9a-fA-F]{3,8}$/.test(colorHexRaw) ? colorHexRaw : '#1c1c1e';
-            const stockQty = Math.max(0, Math.min(100000, Math.floor(Number(r['stockQty']) || 0)));
+            const targetAvailQty = Math.max(0, Math.min(100000, Math.floor(Number(r['stockQty']) || 0)));
             const varAvail = r['isAvailable'] !== false;
+            const variantSku = typeof r['variantSku'] === 'string' ? r['variantSku'].trim().slice(0, 64) : '';
+            const vBarcode = typeof r['barcode'] === 'string' ? r['barcode'].trim().slice(0, 64) : '';
+            const vCost = r['cost'] !== undefined && r['cost'] !== null && r['cost'] !== ''
+              ? Math.round(Math.max(0, Number(r['cost']) || 0) * meta.factor)
+              : undefined;
+            const vSelling = r['sellingPrice'] !== undefined && r['sellingPrice'] !== null && r['sellingPrice'] !== ''
+              ? Math.round(Math.max(1, Number(r['sellingPrice']) || 0) * meta.factor)
+              : r['sellingPrice'] === null || r['sellingPrice'] === '' ? null : undefined;
+            const vMin = r['minStockLevel'] !== undefined
+              ? Math.max(0, Math.min(10000, Math.floor(Number(r['minStockLevel']) || 3)))
+              : undefined;
 
             if (vid) {
-              await tx
-                .update(productVariants)
-                .set({
-                  sizeLabel,
-                  colorName,
-                  colorHex,
-                  stockQty,
-                  isAvailable: varAvail,
-                  updatedAt: new Date()
-                })
+              const [curVar] = await tx
+                .select()
+                .from(productVariants)
                 .where(
                   and(
                     eq(productVariants.id, vid),
                     eq(productVariants.productId, productId),
                     eq(productVariants.shopId, shopId)
                   )
-                );
-            } else {
+                )
+                .for('update');
+              if (!curVar) continue;
+
+              const prevOnHand = curVar.onHandQty === 0 && curVar.reservedQty === 0 && curVar.stockQty > 0
+                ? curVar.stockQty
+                : curVar.onHandQty;
+              const nextOnHand = targetAvailQty + curVar.reservedQty;
+              const delta = nextOnHand - prevOnHand;
+
+              const varUpdates: Partial<typeof productVariants.$inferInsert> = {
+                sizeLabel,
+                colorName,
+                colorHex,
+                stockQty: targetAvailQty,
+                onHandQty: nextOnHand,
+                isAvailable: varAvail,
+                updatedAt: new Date()
+              };
+              if (variantSku) varUpdates.variantSku = variantSku;
+              if (r['barcode'] !== undefined) varUpdates.barcode = vBarcode;
+              if (vCost !== undefined) {
+                varUpdates.costCents = vCost;
+                if (curVar.avgCostCents === 0) varUpdates.avgCostCents = vCost;
+              }
+              if (vSelling !== undefined) varUpdates.sellingPriceCents = vSelling;
+              if (vMin !== undefined) varUpdates.minStockLevel = vMin;
+
               await tx
+                .update(productVariants)
+                .set(varUpdates)
+                .where(and(eq(productVariants.id, vid), eq(productVariants.shopId, shopId)));
+
+              if (delta !== 0) {
+                await recordInventoryMovement(tx, {
+                  shopId,
+                  productId,
+                  variantId: vid,
+                  movementType: 'stock_correction',
+                  bucket: 'on_hand',
+                  qtyBefore: prevOnHand,
+                  qtyDelta: delta,
+                  qtyAfter: nextOnHand,
+                  unitCost: curVar.avgCostCents || vCost || existing.wholesaleCostCents || 0,
+                  reason: 'Product editor stock update',
+                  actorUsername: req.owner!.username,
+                  referenceType: 'product',
+                  referenceId: String(productId)
+                });
+              }
+            } else {
+              const effCost = vCost ?? updates.wholesaleCostCents ?? existing.wholesaleCostCents ?? 0;
+              const [insVar] = await tx
                 .insert(productVariants)
                 .values({
                   shopId,
@@ -910,8 +1370,14 @@ export function createOwnerRouter(): express.Router {
                   sizeLabel,
                   colorName,
                   colorHex,
-                  variantSku: `${updates.sku || existing.sku}-${sizeLabel.replace(/\s+/g, '')}-${idx + 1}`,
-                  stockQty,
+                  variantSku: variantSku || `${updates.sku || existing.sku}-${sizeLabel.replace(/\s+/g, '')}-${idx + 1}`,
+                  barcode: vBarcode,
+                  stockQty: targetAvailQty,
+                  onHandQty: targetAvailQty,
+                  minStockLevel: vMin ?? updates.minStockLevel ?? existing.minStockLevel,
+                  costCents: vCost ?? null,
+                  sellingPriceCents: vSelling ?? null,
+                  avgCostCents: effCost,
                   isAvailable: varAvail,
                   sortOrder: idx
                 })
@@ -924,11 +1390,31 @@ export function createOwnerRouter(): express.Router {
                   ],
                   set: {
                     colorHex,
-                    stockQty,
+                    stockQty: targetAvailQty,
+                    onHandQty: targetAvailQty,
                     isAvailable: varAvail,
                     updatedAt: new Date()
                   }
+                })
+                .returning();
+
+              if (targetAvailQty > 0 && insVar) {
+                await recordInventoryMovement(tx, {
+                  shopId,
+                  productId,
+                  variantId: insVar.id,
+                  movementType: 'initial_stock',
+                  bucket: 'on_hand',
+                  qtyBefore: 0,
+                  qtyDelta: targetAvailQty,
+                  qtyAfter: targetAvailQty,
+                  unitCost: effCost,
+                  reason: 'New variant stock added',
+                  actorUsername: req.owner!.username,
+                  referenceType: 'product',
+                  referenceId: String(productId)
                 });
+              }
             }
           }
         }
@@ -950,27 +1436,69 @@ export function createOwnerRouter(): express.Router {
         return;
       }
 
-      const deleted = await db
-        .delete(products)
+      const [existing] = await db
+        .select()
+        .from(products)
         .where(and(eq(products.id, productId), eq(products.shopId, shopId)))
-        .returning({ id: products.id });
+        .limit(1);
 
-      if (deleted.length === 0) {
+      if (!existing) {
         res.status(404).json({ error: 'Product not found in your store.' });
         return;
       }
 
+      // Safely preserve accounting & order history: archive instead of deleting if referenced
+      const [ordRef, poRef, movRef, retRef] = await Promise.all([
+        db
+          .select({ id: orderItems.id })
+          .from(orderItems)
+          .where(and(eq(orderItems.shopId, shopId), eq(orderItems.productId, productId)))
+          .limit(1),
+        db
+          .select({ id: purchaseOrderItems.id })
+          .from(purchaseOrderItems)
+          .where(and(eq(purchaseOrderItems.shopId, shopId), eq(purchaseOrderItems.productId, productId)))
+          .limit(1),
+        db
+          .select({ id: inventoryMovements.id })
+          .from(inventoryMovements)
+          .where(and(eq(inventoryMovements.shopId, shopId), eq(inventoryMovements.productId, productId)))
+          .limit(1),
+        db
+          .select({ id: returnItems.id })
+          .from(returnItems)
+          .where(and(eq(returnItems.shopId, shopId), eq(returnItems.productId, productId)))
+          .limit(1)
+      ]);
+
+      const forceArchive = req.query['archive'] === 'true' || ordRef.length > 0 || poRef.length > 0 || movRef.length > 0 || retRef.length > 0;
+      if (forceArchive) {
+        await db
+          .update(products)
+          .set({
+            isArchived: true,
+            publicationStatus: 'archived',
+            isAvailable: false,
+            updatedAt: new Date()
+          })
+          .where(and(eq(products.id, productId), eq(products.shopId, shopId)));
+        res.json({ ok: true, archived: true, productId });
+        return;
+      }
+
+      await db.delete(products).where(and(eq(products.id, productId), eq(products.shopId, shopId)));
       res.json({ ok: true, deletedId: productId });
     } catch (err) {
       console.error('Owner delete product error:', err);
-      res.status(500).json({ error: 'Failed to delete product.' });
+      res.status(500).json({ error: 'Failed to delete or archive product.' });
     }
   });
 
-  // Inline Variant Stock & Availability Control
+  // Inline Variant Stock & Availability Control (Always records inventory_movements)
   router.patch('/variants/:variantId', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
+      await ensureShopInitialized(shopId);
       const variantId = parseIntId(req.params['variantId']);
       if (!variantId) {
         res.status(400).json({ error: 'Invalid variant ID.' });
@@ -978,36 +1506,78 @@ export function createOwnerRouter(): express.Router {
       }
 
       const body = (req.body || {}) as Record<string, unknown>;
-      const updates: Partial<typeof productVariants.$inferInsert> = {
-        updatedAt: new Date()
-      };
+      const reason = typeof body['reason'] === 'string' && body['reason'].trim()
+        ? body['reason'].trim().slice(0, 200)
+        : 'Quick stock control adjustment';
 
-      if (body['stockQty'] !== undefined) {
-        const qty = Number(body['stockQty']);
-        if (!Number.isFinite(qty) || qty < 0 || qty > 100000) {
-          res.status(400).json({ error: 'Stock quantity must be a non-negative number.' });
-          return;
+      const updated = await db.transaction(async (tx) => {
+        const [cur] = await tx
+          .select()
+          .from(productVariants)
+          .where(and(eq(productVariants.id, variantId), eq(productVariants.shopId, shopId)))
+          .for('update');
+
+        if (!cur) return null;
+
+        const updates: Partial<typeof productVariants.$inferInsert> = {
+          updatedAt: new Date()
+        };
+
+        if (body['stockQty'] !== undefined) {
+          const qty = Number(body['stockQty']);
+          if (!Number.isFinite(qty) || qty < 0 || qty > 100000) {
+            throw new Error('INVALID_QTY');
+          }
+          const targetAvail = Math.floor(qty);
+          const prevOnHand =
+            cur.onHandQty === 0 && cur.reservedQty === 0 && cur.stockQty > 0 ? cur.stockQty : cur.onHandQty;
+          const nextOnHand = targetAvail + cur.reservedQty;
+          const delta = nextOnHand - prevOnHand;
+
+          updates.stockQty = targetAvail;
+          updates.onHandQty = nextOnHand;
+
+          if (delta !== 0) {
+            await recordInventoryMovement(tx, {
+              shopId,
+              productId: cur.productId,
+              variantId: cur.id,
+              movementType: delta > 0 ? 'manual_increase' : 'manual_decrease',
+              bucket: 'on_hand',
+              qtyBefore: prevOnHand,
+              qtyDelta: delta,
+              qtyAfter: nextOnHand,
+              unitCost: cur.avgCostCents || cur.costCents || 0,
+              reason,
+              actorUsername: req.owner!.username,
+              referenceType: 'manual'
+            });
+          }
         }
-        updates.stockQty = Math.floor(qty);
-      }
 
-      if (typeof body['isAvailable'] === 'boolean') {
-        updates.isAvailable = body['isAvailable'];
-      }
+        if (typeof body['isAvailable'] === 'boolean') {
+          updates.isAvailable = body['isAvailable'];
+        }
 
-      const updated = await db
-        .update(productVariants)
-        .set(updates)
-        .where(and(eq(productVariants.id, variantId), eq(productVariants.shopId, shopId)))
-        .returning();
+        const [row] = await tx
+          .update(productVariants)
+          .set(updates)
+          .where(and(eq(productVariants.id, variantId), eq(productVariants.shopId, shopId)))
+          .returning();
+        return row;
+      });
 
-      if (updated.length === 0) {
+      if (!updated) {
         res.status(404).json({ error: 'Variant not found in your store.' });
         return;
       }
 
-      res.json({ ok: true, variant: updated[0] });
+      res.json({ ok: true, variant: updated });
     } catch (err) {
+      if (err instanceof Error && err.message === 'INVALID_QTY') {
+        res.status(400).json({ error: 'Stock quantity must be a non-negative number.' });
+        return;
+      }
       console.error('Variant stock update error:', err);
       res.status(500).json({ error: 'Failed to update stock.' });
     }
@@ -1024,7 +1594,7 @@ export function createOwnerRouter(): express.Router {
           .from(orders)
           .where(eq(orders.shopId, shopId))
           .orderBy(desc(orders.createdAt))
-          .limit(120)
+          .limit(200)
       ]);
 
       const orderIds = orderRows.map((o) => o.id);
@@ -1043,11 +1613,13 @@ export function createOwnerRouter(): express.Router {
         itemsByOrder.set(it.orderId, arr);
       }
 
+      const toAmt = (v: number) => Number((v / meta.factor).toFixed(meta.decimals));
+
       res.json({
         orders: orderRows.map((o) => ({
           id: o.id,
           orderNumber: o.orderNumber,
-          status: o.status,
+          status: o.status === 'dispatched' ? 'shipped' : o.status,
           customerFullName: o.customerFullName,
           customerPhone: o.customerPhone,
           governorate: o.governorate,
@@ -1055,27 +1627,31 @@ export function createOwnerRouter(): express.Router {
           address: o.address,
           notes: o.notes,
           totalQuantity: o.totalQuantity,
-          totalAmount: Number((o.totalAmountCents / meta.factor).toFixed(meta.decimals)),
-          totalCost:
-            typeof o.totalCostCents === 'number'
-              ? Number((o.totalCostCents / meta.factor).toFixed(meta.decimals))
-              : null,
+          discount: toAmt(o.discountCents || 0),
+          deliveryFee: toAmt(o.deliveryFeeCents || 0),
+          totalAmount: toAmt(o.totalAmountCents),
+          totalCost: typeof o.totalCostCents === 'number' ? toAmt(o.totalCostCents) : null,
+          paymentMethod: o.paymentMethod || 'cod',
+          paymentStatus: o.paymentStatus || 'unpaid',
+          paidAmount: toAmt(o.paidAmountCents || 0),
+          fulfillmentStatus: o.fulfillmentStatus || 'reserved',
+          sourceChannel: o.sourceChannel || 'storefront',
+          currency: o.currency || meta.currency,
           baghdadTime: o.baghdadTime,
           emailDelivered: o.emailDelivered,
           createdAt: o.createdAt.toISOString(),
           items: (itemsByOrder.get(o.id) || []).map((it) => ({
             id: it.id,
+            productId: it.productId,
+            variantId: it.variantId,
             sku: it.sku,
             productName: it.productName,
             sizeLabel: it.sizeLabel,
             colorName: it.colorName,
             quantity: it.quantity,
-            unitPrice: Number((it.unitPriceCents / meta.factor).toFixed(meta.decimals)),
-            unitCost:
-              typeof it.unitCostCents === 'number'
-                ? Number((it.unitCostCents / meta.factor).toFixed(meta.decimals))
-                : null,
-            lineTotal: Number((it.lineTotalCents / meta.factor).toFixed(meta.decimals))
+            unitPrice: toAmt(it.unitPriceCents),
+            unitCost: typeof it.unitCostCents === 'number' ? toAmt(it.unitCostCents) : null,
+            lineTotal: toAmt(it.lineTotalCents)
           }))
         }))
       });
@@ -1088,70 +1664,52 @@ export function createOwnerRouter(): express.Router {
   router.patch('/orders/:orderId', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
+      await ensureShopInitialized(shopId);
       const orderId = parseIntId(req.params['orderId']);
-      const nextStatus =
-        typeof (req.body as Record<string, unknown>)?.['status'] === 'string'
-          ? String((req.body as Record<string, unknown>)['status'])
-          : '';
+      const body = (req.body || {}) as Record<string, unknown>;
+      const rawStatus = typeof body['status'] === 'string' ? body['status'].trim() : '';
+      const nextStatus = (rawStatus === 'dispatched' ? 'shipped' : rawStatus) as
+        | 'pending'
+        | 'confirmed'
+        | 'processing'
+        | 'shipped'
+        | 'delivered'
+        | 'cancelled';
 
       if (
         !orderId ||
-        !['pending', 'confirmed', 'dispatched', 'delivered', 'cancelled'].includes(nextStatus)
+        !['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled'].includes(nextStatus)
       ) {
         res.status(400).json({ error: 'Invalid order status update.' });
         return;
       }
 
-      const [existing] = await db
-        .select()
-        .from(orders)
-        .where(and(eq(orders.id, orderId), eq(orders.shopId, shopId)))
-        .limit(1);
+      const out = await db.transaction(async (tx) =>
+        transitionOrderLifecycle(tx, {
+          shopId,
+          orderId,
+          nextStatus,
+          actorUsername: req.owner!.username,
+          markPaid: body['markPaid'] === true,
+          paymentMethod: typeof body['paymentMethod'] === 'string' ? body['paymentMethod'] : undefined,
+          accountId: parseIntId(body['accountId']) || undefined
+        })
+      );
 
-      if (!existing) {
+      res.json({ ok: true, status: out.status, totalCostCents: out.totalCostCents });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'ORDER_NOT_FOUND') {
         res.status(404).json({ error: 'Order not found in your store.' });
         return;
       }
-
-      await db.transaction(async (tx) => {
-        // Restore variant stock when cancelling an active order
-        if (existing.status !== 'cancelled' && nextStatus === 'cancelled') {
-          const lines = await tx
-            .select()
-            .from(orderItems)
-            .where(and(eq(orderItems.orderId, orderId), eq(orderItems.shopId, shopId)));
-
-          for (const line of lines) {
-            if (!line.variantId) continue;
-            const [variantRow] = await tx
-              .select({ id: productVariants.id, stockQty: productVariants.stockQty })
-              .from(productVariants)
-              .where(
-                and(eq(productVariants.id, line.variantId), eq(productVariants.shopId, shopId))
-              )
-              .limit(1);
-            if (variantRow) {
-              await tx
-                .update(productVariants)
-                .set({
-                  stockQty: variantRow.stockQty + line.quantity,
-                  updatedAt: new Date()
-                })
-                .where(
-                  and(eq(productVariants.id, variantRow.id), eq(productVariants.shopId, shopId))
-                );
-            }
-          }
-        }
-
-        await tx
-          .update(orders)
-          .set({ status: nextStatus, updatedAt: new Date() })
-          .where(and(eq(orders.id, orderId), eq(orders.shopId, shopId)));
-      });
-
-      res.json({ ok: true, status: nextStatus });
-    } catch (err) {
+      if (err instanceof Error && err.message === 'CANNOT_REOPEN_CANCELLED') {
+        res.status(409).json({ error: 'Cancelled orders cannot be reopened.' });
+        return;
+      }
+      if (err instanceof Error && err.message === 'USE_RETURNS_FOR_FULFILLED_ORDER') {
+        res.status(409).json({ error: 'Shipped or delivered orders must be processed via Returns.' });
+        return;
+      }
       console.error('Owner order status update error:', err);
       res.status(500).json({ error: 'Failed to update order status.' });
     }

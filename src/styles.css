@@ -6521,6 +6521,142 @@ html.intro-active .ci-overlay {
   border-top: 1px solid #efede8;
 }
 
+.pr-kpi-grid--4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pr-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pr-date-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pr-date-custom {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pr-date-custom .pr-input {
+  width: auto;
+  min-width: 140px;
+}
+
+.pr-var-row--ext {
+  display: grid;
+  grid-template-columns: 64px minmax(96px, 1fr) 40px 88px 80px 72px 64px auto 40px;
+  gap: 8px;
+  align-items: center;
+}
+
+.pr-bucket-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: #54504b;
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid #e4e1db;
+  background: #ffffff;
+}
+
+.pr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+.pr-table th {
+  padding: 11px 12px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #66625c;
+  background: #faf9f7;
+  border-bottom: 1px solid #e4e1db;
+  white-space: nowrap;
+}
+
+.pr-table td {
+  padding: 11px 12px;
+  border-bottom: 1px solid #efede8;
+  color: #151413;
+  vertical-align: top;
+}
+
+.pr-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.pr-table tbody tr:hover td {
+  background: #fcfbf9;
+}
+
+.pr-status--received,
+.pr-status--paid,
+.pr-status--approved {
+  border-color: #151413;
+  background: #151413;
+  color: #ffffff;
+}
+
+.pr-status--processing,
+.pr-status--shipped,
+.pr-status--ordered,
+.pr-status--partially_received,
+.pr-status--partial {
+  border-color: #3f3d3a;
+  background: #f0eeea;
+  color: #151413;
+}
+
+.pr-status--pending,
+.pr-status--draft,
+.pr-status--awaiting_inspection {
+  border-color: #c8c4bc;
+  background: #faf9f7;
+  color: #54504b;
+}
+
+.pr-status--unpaid,
+.pr-status--voided,
+.pr-status--archived {
+  border-color: #fda29b;
+  background: #fef3f2;
+  color: #b42318;
+}
+
+@media (max-width: 1079px) {
+  .pr-kpi-grid--4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pr-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pr-var-row--ext {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 10px;
+    border: 1px solid #e4e1db;
+    background: #ffffff;
+  }
+}
+
 @media (max-width: 749px) {
   .pr-topbar {
     padding: 12px 14px;
@@ -6556,12 +6692,15 @@ html.intro-active .ci-overlay {
     padding: 16px 14px 36px;
   }
   .pr-kpi-grid,
+  .pr-kpi-grid--4,
   .pr-grid-2,
-  .pr-grid-3 {
+  .pr-grid-3,
+  .pr-grid-4 {
     grid-template-columns: 1fr;
   }
-  .pr-var-row {
-    grid-template-columns: 1fr 1fr 44px;
+  .pr-var-row,
+  .pr-var-row--ext {
+    grid-template-columns: 1fr 1fr;
   }
   .pr-inv-row,
   .pr-order-top,
@@ -6576,6 +6715,12 @@ html.intro-active .ci-overlay {
   }
   .pr-pin-adder {
     grid-template-columns: 1fr 1fr;
+  }
+  .pr-date-custom {
+    width: 100%;
+  }
+  .pr-date-custom .pr-input {
+    flex: 1 1 130px;
   }
 }
 
