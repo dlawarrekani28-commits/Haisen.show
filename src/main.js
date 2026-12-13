@@ -3458,10 +3458,29 @@ function applyStaticTranslations() {
   if (footerReplay) footerReplay.textContent = t('nav.replayIntro', undefined, lang);
   const footerStoresBtn = document.getElementById('footer-stores-btn');
   if (footerStoresBtn) footerStoresBtn.textContent = t('store.viewActiveShops', undefined, lang);
-  const footerOwner = document.querySelector('#store-footer [data-spa-link="/owner"]');
-  if (footerOwner) footerOwner.textContent = t('store.ownerPortalBtn', undefined, lang);
-  const footerPlatform = document.querySelector('#store-footer [data-spa-link="/platform"]');
-  if (footerPlatform) footerPlatform.textContent = t('store.platformAdminBtn', undefined, lang);
+
+  // Header & Settings panel
+  const settingsBtn = document.getElementById('open-settings-btn');
+  if (settingsBtn) {
+    const label = t('nav.settings', undefined, lang);
+    settingsBtn.setAttribute('aria-label', label);
+    settingsBtn.setAttribute('title', label);
+  }
+  const setTextById = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = t(key, undefined, lang);
+  };
+  setTextById('settings-dialog-title', 'settings.title');
+  setTextById('settings-lang-title', 'settings.languageTitle');
+  setTextById('settings-lang-desc', 'settings.languageDesc');
+  setTextById('settings-access-title', 'settings.accessTitle');
+  setTextById('settings-owner-title', 'settings.ownerLogin');
+  setTextById('settings-owner-desc', 'settings.ownerLoginDesc');
+  setTextById('settings-platform-title', 'settings.platformLogin');
+  setTextById('settings-platform-desc', 'settings.platformLoginDesc');
+  setTextById('settings-security-note', 'settings.securityNote');
+  const closeSettingsEl = document.getElementById('close-settings-dialog');
+  if (closeSettingsEl) closeSettingsEl.setAttribute('aria-label', t('common.close', undefined, lang));
 
   // Product modal labels
   const pdClose = document.getElementById('pd-close');
@@ -3695,6 +3714,30 @@ storesDialog?.addEventListener('click', (e) => {
   }
 });
 
+// Settings Panel Modal (Language Preferences + Protected Admin Logins)
+const settingsDialog = document.getElementById('settings-dialog');
+const openSettingsBtn = document.getElementById('open-settings-btn');
+const closeSettingsBtn = document.getElementById('close-settings-dialog');
+
+openSettingsBtn?.addEventListener('click', () => {
+  if (settingsDialog && !settingsDialog.open) {
+    settingsDialog.showModal();
+  }
+});
+closeSettingsBtn?.addEventListener('click', () => settingsDialog?.close());
+settingsDialog?.addEventListener('click', (e) => {
+  if (e.target === settingsDialog) {
+    settingsDialog.close();
+    return;
+  }
+  const navBtn = e.target instanceof Element ? e.target.closest('[data-settings-nav]') : null;
+  if (navBtn) {
+    const targetPath = navBtn.getAttribute('data-settings-nav') || '/';
+    settingsDialog.close();
+    navigateTo(targetPath);
+  }
+});
+
 // Client SPA Router (/, /s/:shopSlug, /owner, /platform)
 const siteHeaderEl = document.getElementById('site-header');
 const storefrontMainEl = document.getElementById('storefront-main');
@@ -3726,6 +3769,8 @@ function isPortalRoute(pathname) {
 async function applyRoute(pathname) {
   if (productModal.dialog?.open) productModal.dialog.close();
   if (bag.dialog?.open) bag.dialog.close();
+  if (storesDialog?.open) storesDialog.close();
+  if (settingsDialog?.open) settingsDialog.close();
   customizeModal.close();
 
   if (pathname === '/owner' || pathname.startsWith('/owner/')) {

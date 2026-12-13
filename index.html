@@ -79,7 +79,6 @@
       <a href="#runway" aria-current="page" data-i18n="nav.runway">Runway</a>
       <a href="#catalog" data-cat-jump="all" data-i18n="nav.catalog">Catalog</a>
       <button type="button" class="nav-action-link" id="open-stores-btn" data-i18n="nav.stores">Stores</button>
-      <a href="/owner" class="nav-portal-link" data-spa-link="/owner" data-i18n="nav.ownerPortal">Owner Portal</a>
       <a href="#runway" class="nav-intro-link" data-replay-intro data-i18n="nav.replayIntro">Replay Intro</a>
     </nav>
     <div class="lang-switch" data-lang-switcher role="group" aria-label="Language" dir="ltr">
@@ -87,6 +86,12 @@
       <button type="button" class="lang-switch__btn" data-set-lang="ar" lang="ar" dir="rtl" aria-pressed="false">العربية</button>
       <button type="button" class="lang-switch__btn" data-set-lang="ku" lang="ku" dir="rtl" aria-pressed="false">کوردی</button>
     </div>
+    <button id="open-settings-btn" type="button" class="hdr-icon-btn" aria-label="Settings" title="Settings" aria-haspopup="dialog">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+      </svg>
+    </button>
     <button id="open-bag" type="button" aria-label="Open styling bag">
       <svg width="22" height="24" viewBox="0 0 24 26" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
         <path d="M4 8h16l1 16H3L4 8zM8 8V6a4 4 0 0 1 8 0v2"/>
@@ -427,9 +432,7 @@
           <p id="store-footer-desc">Contemporary men’s casual &amp; winter wear curated in Baghdad. Half-zip pullovers, heavy knits, balloon-fit trousers, footwear, and winter essentials built in sizes M up to 3XL.</p>
           <div class="store-footer-btns">
             <button type="button" class="footer-replay-btn" data-replay-intro>Replay Showroom Intro</button>
-            <button type="button" class="footer-replay-btn" id="footer-stores-btn">Browse Registered Stores</button>
-            <a href="/owner" class="footer-replay-btn" data-spa-link="/owner">Shop Owner Portal</a>
-            <a href="/platform" class="footer-replay-btn" data-spa-link="/platform">Platform Admin</a>
+            <button type="button" class="footer-replay-btn" id="footer-stores-btn">View Active Shops</button>
           </div>
         </div>
         <dl class="store-footer-grid">
@@ -664,11 +667,64 @@
   <dialog id="stores-dialog" aria-labelledby="stores-dialog-title">
     <div class="stores-shell">
       <div class="bag-heading">
-        <h2 id="stores-dialog-title">Independent Fashion Storefronts</h2>
+        <h2 id="stores-dialog-title">Boutiques &amp; Storefronts</h2>
         <button id="close-stores-dialog" type="button" aria-label="Close stores directory">×</button>
       </div>
-      <p class="stores-sub">Select an active store on the platform to browse its private catalog, runway looks, and live inventory.</p>
+      <p class="stores-sub">Select a boutique to browse its curated collection and seasonal runway looks.</p>
       <div id="stores-directory-list" class="stores-list"></div>
+    </div>
+  </dialog>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-dialog-title">
+    <div class="settings-shell">
+      <div class="bag-heading">
+        <h2 id="settings-dialog-title">Showroom Settings</h2>
+        <button id="close-settings-dialog" type="button" aria-label="Close">×</button>
+      </div>
+
+      <section class="settings-group" aria-labelledby="settings-lang-title">
+        <div class="settings-group-head">
+          <h3 id="settings-lang-title">Language Preferences</h3>
+          <p id="settings-lang-desc">Select your preferred display language across the showroom.</p>
+        </div>
+        <div class="lang-switch lang-switch--portal" data-lang-switcher role="group" aria-label="Language" dir="ltr">
+          <button type="button" class="lang-switch__btn is-active" data-set-lang="en" lang="en" dir="ltr" aria-pressed="true">English</button>
+          <button type="button" class="lang-switch__btn" data-set-lang="ar" lang="ar" dir="rtl" aria-pressed="false">العربية</button>
+          <button type="button" class="lang-switch__btn" data-set-lang="ku" lang="ku" dir="rtl" aria-pressed="false">کوردی</button>
+        </div>
+      </section>
+
+      <section class="settings-group settings-group--access" aria-labelledby="settings-access-title">
+        <div class="settings-group-head">
+          <h3 id="settings-access-title">Store &amp; Platform Access</h3>
+        </div>
+        <div class="settings-nav-list">
+          <button type="button" class="settings-nav-row" data-settings-nav="/owner">
+            <span class="settings-nav-copy">
+              <strong id="settings-owner-title">Shop Owner Login</strong>
+              <span id="settings-owner-desc">Sign in privately to manage your store catalog, inventory, and orders.</span>
+            </span>
+            <span class="settings-nav-arrow" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14M13 6l6 6-6 6"/>
+              </svg>
+            </span>
+          </button>
+
+          <button type="button" class="settings-nav-row" data-settings-nav="/platform">
+            <span class="settings-nav-copy">
+              <strong id="settings-platform-title">Platform Super Admin Login</strong>
+              <span id="settings-platform-desc">Protected administrator authentication for registered fashion houses.</span>
+            </span>
+            <span class="settings-nav-arrow" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14M13 6l6 6-6 6"/>
+              </svg>
+            </span>
+          </button>
+        </div>
+        <p id="settings-security-note" class="settings-security-note">All administration dashboards require verified authentication before any store data is shown.</p>
+      </section>
     </div>
   </dialog>
 
