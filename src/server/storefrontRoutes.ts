@@ -195,6 +195,11 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
     .where(and(eq(orders.shopId, shopRow.id), eq(orders.idempotencyKey, rawKey)))
     .limit(1);
 
+  const minorFactor = shopRow.currency === 'IQD' ? 1 : 100;
+  const priceDecimals = shopRow.currency === 'IQD' ? 0 : 2;
+  const toPublicAmount = (rawUnits: number) =>
+    Number((rawUnits / minorFactor).toFixed(priceDecimals));
+
   if (existingOrder) {
     const existingLines = await db
       .select({
@@ -235,12 +240,12 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
           size: l.size,
           color: l.color,
           quantity: l.quantity,
-          unitPrice: Number((l.unitPriceCents / 100).toFixed(2)),
-          lineTotal: Number((l.lineTotalCents / 100).toFixed(2)),
+          unitPrice: toPublicAmount(l.unitPriceCents),
+          lineTotal: toPublicAmount(l.lineTotalCents),
           image: l.image
         })),
         totalQuantity: existingOrder.totalQuantity,
-        totalAmount: Number((existingOrder.totalAmountCents / 100).toFixed(2)),
+        totalAmount: toPublicAmount(existingOrder.totalAmountCents),
         emailDelivered: existingOrder.emailDelivered
       }
     });
@@ -454,6 +459,7 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
           shopLocation: shopRow.location,
           shopDelivery: shopRow.deliveryNote,
           recipientEmail: shopRow.orderEmail,
+          currency: shopRow.currency,
           orderNumber: txResult.insertedOrder.orderNumber,
           baghdadTime,
           customer: { fullName, phone, governorate, city, address, notes },
@@ -463,11 +469,11 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
             size: l.sizeLabel,
             color: l.colorName,
             quantity: l.quantity,
-            unitPrice: Number((l.unitPriceCents / 100).toFixed(2)),
-            lineTotal: Number((l.lineTotalCents / 100).toFixed(2))
+            unitPrice: toPublicAmount(l.unitPriceCents),
+            lineTotal: toPublicAmount(l.lineTotalCents)
           })),
           totalQuantity: txResult.totalQuantity,
-          totalAmount: Number((txResult.totalAmountCents / 100).toFixed(2))
+          totalAmount: toPublicAmount(txResult.totalAmountCents)
         });
         emailDelivered = resEmail.delivered;
         deliveryProvider = resEmail.provider;
@@ -498,12 +504,12 @@ async function handleCreateOrder(req: Request, res: Response, shopSlug: string) 
           size: l.sizeLabel,
           color: l.colorName,
           quantity: l.quantity,
-          unitPrice: Number((l.unitPriceCents / 100).toFixed(2)),
-          lineTotal: Number((l.lineTotalCents / 100).toFixed(2)),
+          unitPrice: toPublicAmount(l.unitPriceCents),
+          lineTotal: toPublicAmount(l.lineTotalCents),
           image: l.imageUrl
         })),
         totalQuantity: txResult.totalQuantity,
-        totalAmount: Number((txResult.totalAmountCents / 100).toFixed(2)),
+        totalAmount: toPublicAmount(txResult.totalAmountCents),
         emailDelivered
       }
     });
@@ -732,6 +738,8 @@ export function createStorefrontRouter(): express.Router {
         varsByProd.set(v.productId, list);
       }
 
+      const storeFactor = shop.currency === 'IQD' ? 1 : 100;
+      const storeDecimals = shop.currency === 'IQD' ? 0 : 2;
       const categoryCounts = new Map<string, number>();
       const publicItems = prodRows.map((p) => {
         categoryCounts.set(p.categorySlug, (categoryCounts.get(p.categorySlug) || 0) + 1);
@@ -765,7 +773,7 @@ export function createStorefrontRouter(): express.Router {
           category: p.categorySlug,
           subCategory: p.subCategory,
           type: p.brandLabel || shop.name,
-          price: Number((p.sellingPriceCents / 100).toFixed(2)),
+          price: Number((p.sellingPriceCents / storeFactor).toFixed(storeDecimals)),
           badge: p.badge || '',
           description: p.description,
           descriptionAr: p.descriptionAr || '',

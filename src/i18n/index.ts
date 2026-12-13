@@ -94,7 +94,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'runway.openInspector': 'Open full-screen look inspector',
     'runway.customizeLook': 'Customize Look',
     'runway.shopThisLook': 'Shop this look',
-    'runway.shopTotal': 'Shop this look (${price})',
+    'runway.shopTotal': 'Shop this look ({price})',
     'runway.noPublishedOutfits': 'Seasonal collection coming soon',
     'runway.noPublishedDesc': 'Seasonal looks and curated outfits for this collection are coming soon.',
     'runway.openOwnerPortal': 'Open Shop Owner Portal',
@@ -106,7 +106,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'runway.selected': 'Selected',
     'runway.select': 'Select',
     'runway.quickPickerHint': 'Select another size or color before adding',
-    'runway.addAll': 'Add All {count} Pieces — ${total}',
+    'runway.addAll': 'Add All {count} Pieces — {total}',
     'runway.addedAll': 'Added {count} Pieces to Bag ✓',
     'runway.itemAdded': 'Added!',
 
@@ -134,7 +134,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'pd.categoryFallback': 'Menswear',
     'pd.selectColor': 'Select Color:',
     'pd.selectSize': 'Select Size:',
-    'pd.addToBag': 'Add to Bag — ${price}',
+    'pd.addToBag': 'Add to Bag — {price}',
     'pd.unavailableVariant': 'Unavailable Variant',
     'pd.addedToBag': 'Added to Styling Bag ✓',
 
@@ -170,7 +170,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'bag.errCity': 'Please enter your district or city.',
     'bag.errAddress': 'Please enter your street or nearest landmark.',
     'bag.waHeader': 'New order from {store}:',
-    'bag.waTotal': 'Total: ${total}',
+    'bag.waTotal': 'Total: {total}',
     'bag.waCustomer': 'Customer: {name}',
     'bag.waPhone': 'Phone: {phone}',
     'bag.waAddress': 'Address: {city}, {gov} — {address}',
@@ -237,8 +237,8 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'cz.garmentOnlyReasonLabel': 'Pending On-Model Render:',
     'cz.garmentOnlyReasonBody': 'Showing your authentic studio garment flat photo here without overlaying cartoon cutouts on {model}. Your selected {name} ({color}, size {size}) is fully active for sizing and checkout.',
     'cz.currentStage': 'Current Model Look',
-    'cz.summaryLine': '{count} {unit} · Total ${total}',
-    'cz.addOutfitBtn': 'Add Customized Outfit to Bag — ${total}',
+    'cz.summaryLine': '{count} {unit} · Total {total}',
+    'cz.addOutfitBtn': 'Add Customized Outfit to Bag — {total}',
     'cz.addOutfitDone': 'Added {count} Customized Pieces to Bag ✓',
     'cz.emptyOutfitErr': 'Select at least one garment to add to your bag.',
     'cz.soldOutOutfitErr': 'Selected color/size is out of stock. Choose an available variant.',
@@ -329,8 +329,8 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'owner.fieldSku': 'SKU *',
     'owner.fieldCategory': 'Category *',
     'owner.fieldSubCategory': 'Sub-category',
-    'owner.fieldSelling': 'Selling Price (USD) *',
-    'owner.fieldWholesale': 'Private Wholesale Cost (USD)',
+    'owner.fieldSelling': 'Selling Price (IQD) *',
+    'owner.fieldWholesale': 'Private Wholesale Cost (IQD)',
     'owner.fieldBadge': 'Badge (e.g. New, Winter Edit)',
     'owner.fieldPubStatus': 'Publication Status',
     'owner.fieldPrimaryImg': 'Primary Image URL *',
@@ -367,7 +367,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'owner.ordersSub': 'Track fulfillment across Iraq and manage inventory updates.',
     'owner.filterOrdersAll': 'All Statuses',
     'owner.noOrdersMatch': 'No orders match this filter.',
-    'owner.orderCostProfit': 'Cost ${cost} · Profit ${profit}',
+    'owner.orderCostProfit': 'Cost {cost} · Profit {profit}',
     'owner.statusUpdated': 'Order updated to {status}.',
     'owner.loadingCustomers': 'Loading store customers…',
     'owner.customersTitle': 'Customers ({count})',
@@ -583,7 +583,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'runway.openInspector': 'فتح عارض الإطلالة بملء الشاشة',
     'runway.customizeLook': 'تخصيص الإطلالة',
     'runway.shopThisLook': 'تسوّق هذه الإطلالة',
-    'runway.shopTotal': 'تسوّق الإطلالة (${price})',
+    'runway.shopTotal': 'تسوّق الإطلالة ({price})',
     'runway.noPublishedOutfits': 'التشكيلة الموسمية قريباً',
     'runway.noPublishedDesc': 'سيتم عرض الإطلالات الموسمية والتنسيقات المختارة لهذه التشكيلة قريباً.',
     'runway.openOwnerPortal': 'فتح بوابة مالك المتجر',
@@ -595,7 +595,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'runway.selected': 'مختار',
     'runway.select': 'اختر',
     'runway.quickPickerHint': 'اختر مقاساً أو لوناً آخر قبل الإضافة',
-    'runway.addAll': 'أضف جميع القطع ({count}) — ${total}',
+    'runway.addAll': 'أضف جميع القطع ({count}) — {total}',
     'runway.addedAll': 'تمت إضافة {count} قطع للحقيبة ✓',
     'runway.itemAdded': 'تمت الإضافة!',
 
@@ -623,7 +623,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'pd.categoryFallback': 'أزياء رجالية',
     'pd.selectColor': 'اختر اللون:',
     'pd.selectSize': 'اختر المقاس:',
-    'pd.addToBag': 'أضف إلى الحقيبة — ${price}',
+    'pd.addToBag': 'أضف إلى الحقيبة — {price}',
     'pd.unavailableVariant': 'هذا الخيار غير متوفر',
     'pd.addedToBag': 'تمت الإضافة إلى الحقيبة ✓',
 
@@ -659,7 +659,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'bag.errCity': 'يرجى إدخال المنطقة أو المدينة.',
     'bag.errAddress': 'يرجى إدخال العنوان أو أقرب نقطة دالة.',
     'bag.waHeader': 'طلب جديد من {store}:',
-    'bag.waTotal': 'الإجمالي: ${total}',
+    'bag.waTotal': 'الإجمالي: {total}',
     'bag.waCustomer': 'العميل: {name}',
     'bag.waPhone': 'الهاتف: {phone}',
     'bag.waAddress': 'العنوان: {city}، {gov} — {address}',
@@ -726,8 +726,8 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'cz.garmentOnlyReasonLabel': 'بانتظار صورة على العارض:',
     'cz.garmentOnlyReasonBody': 'يتم عرض صورة الاستوديو الحقيقية للقطعة دون تركيب رسومي على {model}. اختيارك لـ {name} ({color}، مقاس {size}) مفعّل بالكامل للشراء.',
     'cz.currentStage': 'إطلالة العارض الحالية',
-    'cz.summaryLine': '{count} {unit} · الإجمالي ${total}',
-    'cz.addOutfitBtn': 'أضف الإطلالة المخصّصة للحقيبة — ${total}',
+    'cz.summaryLine': '{count} {unit} · الإجمالي {total}',
+    'cz.addOutfitBtn': 'أضف الإطلالة المخصّصة للحقيبة — {total}',
     'cz.addOutfitDone': 'تمت إضافة {count} قطع مخصّصة للحقيبة ✓',
     'cz.emptyOutfitErr': 'اختر قطعة واحدة على الأقل لإضافتها إلى الحقيبة.',
     'cz.soldOutOutfitErr': 'اللون أو المقاس المختار نفد من المخزون. يرجى اختيار خيار متاح.',
@@ -818,8 +818,8 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'owner.fieldSku': 'رمز المنتج SKU *',
     'owner.fieldCategory': 'القسم *',
     'owner.fieldSubCategory': 'القسم الفرعي',
-    'owner.fieldSelling': 'سعر البيع (دولار) *',
-    'owner.fieldWholesale': 'سعر الجملة الخاص (دولار)',
+    'owner.fieldSelling': 'سعر البيع (د.ع) *',
+    'owner.fieldWholesale': 'سعر الجملة الخاص (د.ع)',
     'owner.fieldBadge': 'شارة التمييز (مثل: جديد، شتوي)',
     'owner.fieldPubStatus': 'حالة النشر',
     'owner.fieldPrimaryImg': 'رابط الصورة الرئيسية *',
@@ -856,7 +856,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'owner.ordersSub': 'تابع حالة التوصيل في العراق وإدارة تحديثات المخزون.',
     'owner.filterOrdersAll': 'جميع الحالات',
     'owner.noOrdersMatch': 'لا توجد طلبات مطابقة.',
-    'owner.orderCostProfit': 'التكلفة ${cost} · الربح ${profit}',
+    'owner.orderCostProfit': 'التكلفة {cost} · الربح {profit}',
     'owner.statusUpdated': 'تم تحديث حالة الطلب إلى {status}.',
     'owner.loadingCustomers': 'جارٍ تحميل سجل العملاء…',
     'owner.customersTitle': 'العملاء ({count})',
@@ -1072,7 +1072,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'runway.openInspector': 'کردنەوەی پیشاندەری پڕشاشە',
     'runway.customizeLook': 'دەستکاریکردنی شێواز',
     'runway.shopThisLook': 'ئەم شێوازە بکڕە',
-    'runway.shopTotal': 'ئەم شێوازە بکڕە (${price})',
+    'runway.shopTotal': 'ئەم شێوازە بکڕە ({price})',
     'runway.noPublishedOutfits': 'کۆڵێکشنی وەرزی بەمزووانە دێت',
     'runway.noPublishedDesc': 'ستایلە وەرزییەکان و شێوازە هەڵبژێردراوەکان بۆ ئەم کۆڵێکشنە بەمزووانە دادەنرێن.',
     'runway.openOwnerPortal': 'کردنەوەی پۆرتاڵی خاوەن فرۆشگا',
@@ -1084,7 +1084,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'runway.selected': 'هەڵبژێردرا',
     'runway.select': 'هەڵبژێرە',
     'runway.quickPickerHint': 'قەبارە یان ڕەنگێکی تر هەڵبژێرە پێش زیادکردن',
-    'runway.addAll': 'هەموو {count} پارچەکە زیاد بکە — ${total}',
+    'runway.addAll': 'هەموو {count} پارچەکە زیاد بکە — {total}',
     'runway.addedAll': '{count} پارچە خرایە ناو جانتا ✓',
     'runway.itemAdded': 'زیادکرا!',
 
@@ -1112,7 +1112,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'pd.categoryFallback': 'پۆشاکی پیاوان',
     'pd.selectColor': 'ڕەنگ هەڵبژێرە:',
     'pd.selectSize': 'قەبارە هەڵبژێرە:',
-    'pd.addToBag': 'بیخە ناو جانتا — ${price}',
+    'pd.addToBag': 'بیخە ناو جانتا — {price}',
     'pd.unavailableVariant': 'ئەم جۆرە بەردەست نییە',
     'pd.addedToBag': 'خرایە ناو جانتا ✓',
 
@@ -1148,7 +1148,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'bag.errCity': 'تکایە ناوچە یان شار بنووسە.',
     'bag.errAddress': 'تکایە ناونیشان یان نزیکترین نیشانە بنووسە.',
     'bag.waHeader': 'داواکاری نوێ لە {store}:',
-    'bag.waTotal': 'کۆی گشتی: ${total}',
+    'bag.waTotal': 'کۆی گشتی: {total}',
     'bag.waCustomer': 'کڕیار: {name}',
     'bag.waPhone': 'تەلەفۆن: {phone}',
     'bag.waAddress': 'ناونیشان: {city}، {gov} — {address}',
@@ -1215,8 +1215,8 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'cz.garmentOnlyReasonLabel': 'چاوەڕوانی وێنەی سەر مۆدێل:',
     'cz.garmentOnlyReasonBody': 'وێنەی ڕاستەقینەی ستۆدیۆی پارچەکە نیشان دەدرێت بەبێ دانانی دەستکرد لەسەر {model}. هەڵبژاردنەکەت ({name}، {color}، قەبارە {size}) بۆ کڕین بە تەواوی کارایە.',
     'cz.currentStage': 'ستایلی ئێستای مۆدێل',
-    'cz.summaryLine': '{count} {unit} · کۆی گشتی ${total}',
-    'cz.addOutfitBtn': 'ستایلە دەستکاریکراوەکە بخە ناو جانتا — ${total}',
+    'cz.summaryLine': '{count} {unit} · کۆی گشتی {total}',
+    'cz.addOutfitBtn': 'ستایلە دەستکاریکراوەکە بخە ناو جانتا — {total}',
     'cz.addOutfitDone': '{count} پارچەی دەستکاریکراو خرایە ناو جانتا ✓',
     'cz.emptyOutfitErr': 'بەلایەنی کەم پارچەیەک هەڵبژێرە بۆ زیادکردن بۆ جانتا.',
     'cz.soldOutOutfitErr': 'ئەم ڕەنگ یان قەبارەیە لە کۆگا نەماوە. تکایە جۆرێکی تر هەڵبژێرە.',
@@ -1307,8 +1307,8 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'owner.fieldSku': 'کۆدی SKU *',
     'owner.fieldCategory': 'بەش *',
     'owner.fieldSubCategory': 'بەشی لاوەکی',
-    'owner.fieldSelling': 'نرخی فرۆشتن (دۆلار) *',
-    'owner.fieldWholesale': 'تێچووی کۆی تایبەت (دۆلار)',
+    'owner.fieldSelling': 'نرخی فرۆشتن (د.ع) *',
+    'owner.fieldWholesale': 'تێچووی کۆی تایبەت (د.ع)',
     'owner.fieldBadge': 'نیشانە (نموونە: نوێ، زستانە)',
     'owner.fieldPubStatus': 'دۆخی بڵاوکردنەوە',
     'owner.fieldPrimaryImg': 'بەستەری وێنەی سەرەکی *',
@@ -1345,7 +1345,7 @@ const UI_STRINGS: Record<Lang, Record<string, string>> = {
     'owner.ordersSub': 'چاودێری گەیاندن لە عێراق بکە و نوێکاری کۆگا بەڕێوەببە.',
     'owner.filterOrdersAll': 'هەموو دۆخەکان',
     'owner.noOrdersMatch': 'هیچ داواکارییەک بۆ ئەم فلتەرە نییە.',
-    'owner.orderCostProfit': 'تێچوو ${cost} · قازانج ${profit}',
+    'owner.orderCostProfit': 'تێچوو {cost} · قازانج {profit}',
     'owner.statusUpdated': 'دۆخی داواکاری گۆڕا بۆ {status}.',
     'owner.loadingCustomers': 'لیستی کڕیاران باردەکرێت…',
     'owner.customersTitle': 'کڕیاران ({count})',
@@ -1584,6 +1584,18 @@ export function t(key: string, vars?: Record<string, string | number>, lang: Lan
     }
   }
   return template;
+}
+
+const iqdNumFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const usdNumFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+export function formatPrice(amount: number, lang: Lang = currentLang, currency = 'IQD'): string {
+  const safe = Number.isFinite(Number(amount)) ? Number(amount) : 0;
+  if (currency === 'USD') {
+    return usdNumFmt.format(safe);
+  }
+  const formatted = iqdNumFmt.format(Math.round(safe));
+  return lang === 'en' ? `${formatted} IQD` : `${formatted} د.ع`;
 }
 
 export function renderLanguageSwitcherHtml(extraClass = ''): string {

@@ -16,6 +16,7 @@ import { CinematicIntro } from './intro/CinematicIntro.ts';
 import { OwnerPortal } from './portals/OwnerPortal.ts';
 import { PlatformPortal } from './portals/PlatformPortal.ts';
 import {
+  formatPrice,
   getLang,
   getLocalizedCategoryLabel,
   getLocalizedColorName,
@@ -30,9 +31,7 @@ import {
   translateApiError
 } from './i18n/index.ts';
 
-const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-const money = (n) => moneyFmt.format(n);
-const usdRaw = (n) => Number(n || 0).toFixed(2).replace(/\.00$/, '');
+const money = (n) => formatPrice(n, getLang(), getLiveStoreInfo().currency || 'IQD');
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 function escapeHtml(str) {
@@ -392,7 +391,7 @@ class StylingBag {
     });
     const finalTotal = orderSnapshot ? orderSnapshot.totalAmount : subtotal;
     lines.push('');
-    lines.push(t('bag.waTotal', { total: usdRaw(finalTotal) }));
+    lines.push(t('bag.waTotal', { total: money(finalTotal) }));
     lines.push(locStore.deliveryNote);
     return `https://wa.me/${waNumber}?text=${encodeURIComponent(lines.join('\n'))}`;
   }
@@ -1050,7 +1049,7 @@ class ProductModal {
       } else if (typeof match.stockQty === 'number' && match.stockQty <= 3) {
         this.addBtn.textContent = `${t('common.add')} (${t('common.left', { qty: match.stockQty })}) — ${money(item.price)}`;
       } else {
-        this.addBtn.textContent = t('pd.addToBag', { price: usdRaw(item.price) });
+        this.addBtn.textContent = t('pd.addToBag', { price: money(item.price) });
       }
     }
   }
@@ -1359,7 +1358,7 @@ class RunwaySection extends HTMLElement {
             })
             .join('');
 
-          const addBtnTxt = t('pd.addToBag', { price: usdRaw(item.price) });
+          const addBtnTxt = t('pd.addToBag', { price: money(item.price) });
 
           return `
             <li class="rw__item" data-rw-card="${pin.num}" data-product-id="${escapeHtml(item.id)}" style="--i:${pin.num}" data-title="${escapeHtml(locItem.name)}">
@@ -1414,7 +1413,7 @@ class RunwaySection extends HTMLElement {
         return acc + (it ? it.price : 0);
       }, 0);
       const discounted = Math.round(sum * 0.9);
-      const addAllText = t('runway.addAll', { count: pieceCount, total: usdRaw(discounted) });
+      const addAllText = t('runway.addAll', { count: pieceCount, total: money(discounted) });
       const addedAllText = t('runway.addedAll', { count: pieceCount });
 
       return `

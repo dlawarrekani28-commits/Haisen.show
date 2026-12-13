@@ -1,4 +1,5 @@
 import {
+  formatPrice,
   getLang,
   getLocalizedCategoryLabel,
   getLocalizedColorName,
@@ -180,9 +181,8 @@ interface OwnerRenderAsset {
   status: string;
 }
 
-const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-const fmtMoney = (n: number) => moneyFmt.format(Number.isFinite(n) ? n : 0);
-const fmtRawNum = (n: number) => (Number.isFinite(n) ? n : 0).toFixed(2);
+const fmtMoney = (n: number, currency = 'IQD') =>
+  formatPrice(Number.isFinite(n) ? n : 0, getLang(), currency);
 
 function escapeHtml(str: string): string {
   return String(str)
@@ -1008,17 +1008,17 @@ export class OwnerPortal {
         <div class="pr-kpi-grid">
           <article class="pr-kpi">
             <span>${escapeHtml(t('owner.kpiRevenue'))}</span>
-            <strong class="pr-num">${fmtMoney(ov.totalRevenue)}</strong>
+            <strong class="pr-num">${fmtMoney(ov.totalRevenue, this.shop?.currency || 'IQD')}</strong>
             <small>${escapeHtml(t('owner.kpiOrders'))}: <span class="ltr-num">${ov.totalOrders}</span></small>
           </article>
           <article class="pr-kpi">
             <span>${escapeHtml(t('owner.thWholesale'))}</span>
-            <strong class="pr-num">${fmtMoney(ov.totalTrackedCost)}</strong>
+            <strong class="pr-num">${fmtMoney(ov.totalTrackedCost, this.shop?.currency || 'IQD')}</strong>
             <small>${escapeHtml(t('owner.wholesaleHidden'))}</small>
           </article>
           <article class="pr-kpi">
             <span>${escapeHtml(t('owner.kpiProfit'))}</span>
-            <strong class="pr-num">${ov.estimatedProfit !== null ? fmtMoney(ov.estimatedProfit) : '—'}</strong>
+            <strong class="pr-num">${ov.estimatedProfit !== null ? fmtMoney(ov.estimatedProfit, this.shop?.currency || 'IQD') : '—'}</strong>
             <small>${escapeHtml(t('owner.kpiSubProfit'))}</small>
           </article>
           <article class="pr-kpi">
@@ -1054,7 +1054,7 @@ export class OwnerPortal {
                     </div>
                     <div class="pr-row-right">
                       <span class="pr-status pr-status--${o.status}">${escapeHtml(getLocalizedOrderStatus(o.status))}</span>
-                      <strong class="pr-num">${fmtMoney(o.totalAmount)}</strong>
+                      <strong class="pr-num">${fmtMoney(o.totalAmount, this.shop?.currency || 'IQD')}</strong>
                     </div>
                   </div>
                 `
@@ -1135,8 +1135,8 @@ export class OwnerPortal {
                 </div>
                 <h3>${escapeHtml(loc.name)}</h3>
                 <div class="pr-price-stats">
-                  <span>${escapeHtml(t('owner.thSelling'))}: <strong class="pr-num">${fmtMoney(p.sellingPrice)}</strong></span>
-                  <span>${escapeHtml(t('owner.thWholesale'))}: <strong class="pr-num">${p.wholesaleCost !== null ? fmtMoney(p.wholesaleCost) : '—'}</strong></span>
+                  <span>${escapeHtml(t('owner.thSelling'))}: <strong class="pr-num">${fmtMoney(p.sellingPrice, this.shop?.currency || 'IQD')}</strong></span>
+                  <span>${escapeHtml(t('owner.thWholesale'))}: <strong class="pr-num">${p.wholesaleCost !== null ? fmtMoney(p.wholesaleCost, this.shop?.currency || 'IQD') : '—'}</strong></span>
                   <span>${escapeHtml(t('owner.thStock'))}: <strong class="pr-num">${p.totalStock}</strong></span>
                 </div>
                 <div class="pr-card-actions">
@@ -1209,11 +1209,11 @@ export class OwnerPortal {
             <div class="pr-grid-3">
               <label class="pr-field">
                 <span>${escapeHtml(t('owner.fieldSelling'))}</span>
-                <input name="sellingPrice" type="number" step="0.01" min="0.01" required value="${p.sellingPrice || ''}" dir="ltr">
+                <input name="sellingPrice" type="number" step="1" min="1" required value="${p.sellingPrice || ''}" placeholder="25000" dir="ltr">
               </label>
               <label class="pr-field">
                 <span>${escapeHtml(t('owner.fieldWholesale'))}</span>
-                <input name="wholesaleCost" type="number" step="0.01" min="0" value="${p.wholesaleCost ?? ''}" placeholder="0.00" dir="ltr">
+                <input name="wholesaleCost" type="number" step="1" min="0" value="${p.wholesaleCost ?? ''}" placeholder="0" dir="ltr">
               </label>
               <label class="pr-field">
                 <span>${escapeHtml(t('owner.fieldPubStatus'))}</span>
@@ -1409,10 +1409,10 @@ export class OwnerPortal {
                             )
                             .join('')}
                         </select>
-                        <strong class="pr-num">${fmtMoney(o.totalAmount)}</strong>
+                        <strong class="pr-num">${fmtMoney(o.totalAmount, this.shop?.currency || 'IQD')}</strong>
                         ${
                           profit !== null && o.totalCost !== null
-                            ? `<small class="pr-sub ltr-num">${escapeHtml(t('owner.orderCostProfit', { cost: fmtRawNum(o.totalCost), profit: fmtRawNum(profit) }, lang))}</small>`
+                            ? `<small class="pr-sub ltr-num">${escapeHtml(t('owner.orderCostProfit', { cost: fmtMoney(o.totalCost, this.shop?.currency || 'IQD'), profit: fmtMoney(profit, this.shop?.currency || 'IQD') }, lang))}</small>`
                             : ''
                         }
                       </div>
@@ -1422,7 +1422,7 @@ export class OwnerPortal {
                         .map((it) => {
                           const sz = getLocalizedSizeLabel(it.sizeLabel, lang);
                           const col = getLocalizedColorName(it.colorName, lang);
-                          return `<li><span class="ltr-num">${it.quantity}×</span> ${escapeHtml(it.productName)} (${escapeHtml(sz)} / ${escapeHtml(col)}) — <span class="pr-num">${fmtMoney(it.lineTotal)}</span></li>`;
+                          return `<li><span class="ltr-num">${it.quantity}×</span> ${escapeHtml(it.productName)} (${escapeHtml(sz)} / ${escapeHtml(col)}) — <span class="pr-num">${fmtMoney(it.lineTotal, this.shop?.currency || 'IQD')}</span></li>`;
                         })
                         .join('')}
                     </ul>
@@ -1458,7 +1458,7 @@ export class OwnerPortal {
                 </div>
                 <div class="pr-row-right">
                   <span class="pr-sub">${escapeHtml(t('owner.thOrders'))}: <span class="ltr-num">${c.orderCount}</span></span>
-                  <strong class="pr-num">${fmtMoney(c.totalSpent)}</strong>
+                  <strong class="pr-num">${fmtMoney(c.totalSpent, this.shop?.currency || 'IQD')}</strong>
                 </div>
               </div>
             `

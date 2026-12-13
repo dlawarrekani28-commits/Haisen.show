@@ -142,7 +142,7 @@ const DEFAULT_STORE_INFO: LiveStoreInfo = {
   offerings: STORE_INFO.offerings,
   taglineAr: FLAGSHIP_STORE_TEXT.tagline.ar,
   taglineKu: FLAGSHIP_STORE_TEXT.tagline.ku,
-  currency: 'USD'
+  currency: 'IQD'
 };
 
 const DEFAULT_RENDER_ASSETS: LiveRenderAsset[] = [

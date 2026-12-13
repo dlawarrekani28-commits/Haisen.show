@@ -57,6 +57,18 @@ function parseIntId(raw: unknown): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+async function getShopCurrencyMeta(shopId: number): Promise<{ currency: string; factor: number; decimals: number }> {
+  const [row] = await db
+    .select({ currency: shops.currency })
+    .from(shops)
+    .where(eq(shops.id, shopId))
+    .limit(1);
+  const currency = row?.currency || 'IQD';
+  return currency === 'IQD'
+    ? { currency, factor: 1, decimals: 0 }
+    : { currency, factor: 100, decimals: 2 };
+}
+
 export function createOwnerRouter(): express.Router {
   const router = express.Router();
 
@@ -357,7 +369,8 @@ export function createOwnerRouter(): express.Router {
   router.get('/overview', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
-      const [prodRows, varRows, orderRows, custRows] = await Promise.all([
+      const [meta, prodRows, varRows, orderRows, custRows] = await Promise.all([
+        getShopCurrencyMeta(shopId),
         db
           .select({
             id: products.id,
@@ -401,15 +414,15 @@ export function createOwnerRouter(): express.Router {
           outOfStockVariants: varRows.filter((v) => !v.isAvailable || v.stockQty === 0).length,
           totalOrders: orderRows.length,
           totalCustomers: custRows.length,
-          totalRevenue: Number((totalRevenueCents / 100).toFixed(2)),
-          totalTrackedCost: Number((totalCostCents / 100).toFixed(2)),
+          totalRevenue: Number((totalRevenueCents / meta.factor).toFixed(meta.decimals)),
+          totalTrackedCost: Number((totalCostCents / meta.factor).toFixed(meta.decimals)),
           estimatedProfit:
             trackedCostOrders.length > 0
               ? Number(
                   (
                     (trackedCostOrders.reduce((s, o) => s + o.totalAmountCents, 0) - totalCostCents) /
-                    100
-                  ).toFixed(2)
+                    meta.factor
+                  ).toFixed(meta.decimals)
                 )
               : null
         }
@@ -442,7 +455,8 @@ export function createOwnerRouter(): express.Router {
   router.get('/products', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
-      const [cats, prodRows, imgRows, varRows] = await Promise.all([
+      const [meta, cats, prodRows, imgRows, varRows] = await Promise.all([
+        getShopCurrencyMeta(shopId),
         db
           .select()
           .from(shopCategories)
@@ -497,10 +511,10 @@ export function createOwnerRouter(): express.Router {
             description: p.description,
             descriptionAr: p.descriptionAr || '',
             descriptionKu: p.descriptionKu || '',
-            sellingPrice: Number((p.sellingPriceCents / 100).toFixed(2)),
+            sellingPrice: Number((p.sellingPriceCents / meta.factor).toFixed(meta.decimals)),
             wholesaleCost:
               typeof p.wholesaleCostCents === 'number'
-                ? Number((p.wholesaleCostCents / 100).toFixed(2))
+                ? Number((p.wholesaleCostCents / meta.factor).toFixed(meta.decimals))
                 : null,
             primaryImageUrl: p.primaryImageUrl,
             images: pImgs.map((im) => ({
@@ -559,15 +573,17 @@ export function createOwnerRouter(): express.Router {
           : 'published';
       const isAvailable = body['isAvailable'] !== false;
 
+      const meta = await getShopCurrencyMeta(shopId);
+      const maxPrice = meta.currency === 'IQD' ? 100000000 : 100000;
       if (!name || name.length < 2) {
         res.status(400).json({ error: 'Product name is required (at least 2 characters).' });
         return;
       }
-      if (!Number.isFinite(sellingPriceNum) || sellingPriceNum <= 0 || sellingPriceNum > 100000) {
+      if (!Number.isFinite(sellingPriceNum) || sellingPriceNum <= 0 || sellingPriceNum > maxPrice) {
         res.status(400).json({ error: 'Selling price must be a positive number.' });
         return;
       }
-      if (wholesalePriceNum !== null && (!Number.isFinite(wholesalePriceNum) || wholesalePriceNum < 0)) {
+      if (wholesalePriceNum !== null && (!Number.isFinite(wholesalePriceNum) || wholesalePriceNum < 0 || wholesalePriceNum > maxPrice)) {
         res.status(400).json({ error: 'Wholesale purchase cost must be a valid non-negative number.' });
         return;
       }
@@ -666,9 +682,9 @@ export function createOwnerRouter(): express.Router {
             description,
             descriptionAr,
             descriptionKu,
-            sellingPriceCents: Math.round(sellingPriceNum * 100),
+            sellingPriceCents: Math.round(sellingPriceNum * meta.factor),
             wholesaleCostCents:
-              wholesalePriceNum !== null ? Math.round(wholesalePriceNum * 100) : null,
+              wholesalePriceNum !== null ? Math.round(wholesalePriceNum * meta.factor) : null,
             primaryImageUrl,
             isAvailable,
             publicationStatus,
@@ -769,24 +785,26 @@ export function createOwnerRouter(): express.Router {
       if (typeof body['descriptionKu'] === 'string') {
         updates.descriptionKu = body['descriptionKu'].trim().slice(0, 1400);
       }
+      const meta = await getShopCurrencyMeta(shopId);
+      const maxPrice = meta.currency === 'IQD' ? 100000000 : 100000;
       if (body['sellingPrice'] !== undefined) {
         const sp = Number(body['sellingPrice']);
-        if (!Number.isFinite(sp) || sp <= 0) {
+        if (!Number.isFinite(sp) || sp <= 0 || sp > maxPrice) {
           res.status(400).json({ error: 'Selling price must be positive.' });
           return;
         }
-        updates.sellingPriceCents = Math.round(sp * 100);
+        updates.sellingPriceCents = Math.round(sp * meta.factor);
       }
       if (body['wholesaleCost'] !== undefined) {
         if (body['wholesaleCost'] === null || body['wholesaleCost'] === '') {
           updates.wholesaleCostCents = null;
         } else {
           const wc = Number(body['wholesaleCost']);
-          if (!Number.isFinite(wc) || wc < 0) {
+          if (!Number.isFinite(wc) || wc < 0 || wc > maxPrice) {
             res.status(400).json({ error: 'Wholesale cost must be non-negative.' });
             return;
           }
-          updates.wholesaleCostCents = Math.round(wc * 100);
+          updates.wholesaleCostCents = Math.round(wc * meta.factor);
         }
       }
       if (typeof body['isAvailable'] === 'boolean') {
@@ -999,12 +1017,15 @@ export function createOwnerRouter(): express.Router {
   router.get('/orders', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
-      const orderRows = await db
-        .select()
-        .from(orders)
-        .where(eq(orders.shopId, shopId))
-        .orderBy(desc(orders.createdAt))
-        .limit(120);
+      const [meta, orderRows] = await Promise.all([
+        getShopCurrencyMeta(shopId),
+        db
+          .select()
+          .from(orders)
+          .where(eq(orders.shopId, shopId))
+          .orderBy(desc(orders.createdAt))
+          .limit(120)
+      ]);
 
       const orderIds = orderRows.map((o) => o.id);
       const itemRows =
@@ -1034,10 +1055,10 @@ export function createOwnerRouter(): express.Router {
           address: o.address,
           notes: o.notes,
           totalQuantity: o.totalQuantity,
-          totalAmount: Number((o.totalAmountCents / 100).toFixed(2)),
+          totalAmount: Number((o.totalAmountCents / meta.factor).toFixed(meta.decimals)),
           totalCost:
             typeof o.totalCostCents === 'number'
-              ? Number((o.totalCostCents / 100).toFixed(2))
+              ? Number((o.totalCostCents / meta.factor).toFixed(meta.decimals))
               : null,
           baghdadTime: o.baghdadTime,
           emailDelivered: o.emailDelivered,
@@ -1049,12 +1070,12 @@ export function createOwnerRouter(): express.Router {
             sizeLabel: it.sizeLabel,
             colorName: it.colorName,
             quantity: it.quantity,
-            unitPrice: Number((it.unitPriceCents / 100).toFixed(2)),
+            unitPrice: Number((it.unitPriceCents / meta.factor).toFixed(meta.decimals)),
             unitCost:
               typeof it.unitCostCents === 'number'
-                ? Number((it.unitCostCents / 100).toFixed(2))
+                ? Number((it.unitCostCents / meta.factor).toFixed(meta.decimals))
                 : null,
-            lineTotal: Number((it.lineTotalCents / 100).toFixed(2))
+            lineTotal: Number((it.lineTotalCents / meta.factor).toFixed(meta.decimals))
           }))
         }))
       });
@@ -1140,12 +1161,15 @@ export function createOwnerRouter(): express.Router {
   router.get('/customers', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
-      const rows = await db
-        .select()
-        .from(customers)
-        .where(eq(customers.shopId, shopId))
-        .orderBy(desc(customers.lastOrderAt))
-        .limit(200);
+      const [meta, rows] = await Promise.all([
+        getShopCurrencyMeta(shopId),
+        db
+          .select()
+          .from(customers)
+          .where(eq(customers.shopId, shopId))
+          .orderBy(desc(customers.lastOrderAt))
+          .limit(200)
+      ]);
 
       res.json({
         customers: rows.map((c) => ({
@@ -1156,7 +1180,7 @@ export function createOwnerRouter(): express.Router {
           city: c.city,
           lastAddress: c.lastAddress,
           orderCount: c.orderCount,
-          totalSpent: Number((c.totalSpentCents / 100).toFixed(2)),
+          totalSpent: Number((c.totalSpentCents / meta.factor).toFixed(meta.decimals)),
           lastOrderAt: c.lastOrderAt.toISOString()
         }))
       });

@@ -16,6 +16,7 @@ export interface EmailOrderPayload {
   shopLocation: string;
   shopDelivery: string;
   recipientEmail: string;
+  currency?: string;
   orderNumber: string;
   baghdadTime: string;
   customer: {
@@ -40,11 +41,17 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function money(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD'
-  }).format(amount);
+function money(amount: number, currency = 'IQD'): string {
+  if (currency === 'USD') {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD'
+    }).format(amount);
+  }
+  const formatted = new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: 0
+  }).format(Math.round(Number.isFinite(amount) ? amount : 0));
+  return `${formatted} IQD`;
 }
 
 export function isEmailConfigured(): { configured: boolean; provider: 'resend' | 'smtp' | 'none' } {
@@ -70,12 +77,13 @@ function buildOrderEmailContent(order: EmailOrderPayload): {
   const brandLine = order.shopArabicName
     ? `${order.shopName} | ${order.shopArabicName}`
     : order.shopName;
-  const subject = `New ${order.shopName} Order ${order.orderNumber} — ${money(order.totalAmount)} (${order.customer.governorate})`;
+  const cur = order.currency || 'IQD';
+  const subject = `New ${order.shopName} Order ${order.orderNumber} — ${money(order.totalAmount, cur)} (${order.customer.governorate})`;
 
   const linesText = order.items
     .map(
       (it, idx) =>
-        `${idx + 1}. ${it.name} (${it.sku}) | Size: ${it.size} | Color: ${it.color || 'Standard'} | Qty: ${it.quantity} | Unit: ${money(it.unitPrice)} | Total: ${money(it.lineTotal)}`
+        `${idx + 1}. ${it.name} (${it.sku}) | Size: ${it.size} | Color: ${it.color || 'Standard'} | Qty: ${it.quantity} | Unit: ${money(it.unitPrice, cur)} | Total: ${money(it.lineTotal, cur)}`
     )
     .join('\n');
 
@@ -95,7 +103,7 @@ function buildOrderEmailContent(order: EmailOrderPayload): {
     `ORDERED ITEMS (${order.totalQuantity} pieces)`,
     linesText,
     ``,
-    `TOTAL ORDER AMOUNT: ${money(order.totalAmount)}`,
+    `TOTAL ORDER AMOUNT: ${money(order.totalAmount, cur)}`,
     order.shopDelivery ? `Delivery: ${order.shopDelivery}` : ''
   ]
     .filter((line) => line !== '')
@@ -112,8 +120,8 @@ function buildOrderEmailContent(order: EmailOrderPayload): {
         <td style="padding:10px 8px;border-bottom:1px solid #e4e4e4;font-size:13px;">${escapeHtml(it.size)}</td>
         <td style="padding:10px 8px;border-bottom:1px solid #e4e4e4;font-size:13px;">${escapeHtml(it.color || 'Standard')}</td>
         <td style="padding:10px 8px;border-bottom:1px solid #e4e4e4;font-size:13px;text-align:center;">${it.quantity}</td>
-        <td style="padding:10px 8px;border-bottom:1px solid #e4e4e4;font-size:13px;text-align:right;">${escapeHtml(money(it.unitPrice))}</td>
-        <td style="padding:10px 8px;border-bottom:1px solid #e4e4e4;font-size:13px;text-align:right;font-weight:600;">${escapeHtml(money(it.lineTotal))}</td>
+        <td style="padding:10px 8px;border-bottom:1px solid #e4e4e4;font-size:13px;text-align:right;">${escapeHtml(money(it.unitPrice, cur))}</td>
+        <td style="padding:10px 8px;border-bottom:1px solid #e4e4e4;font-size:13px;text-align:right;font-weight:600;">${escapeHtml(money(it.lineTotal, cur))}</td>
       </tr>`
     )
     .join('');
@@ -148,7 +156,7 @@ function buildOrderEmailContent(order: EmailOrderPayload): {
         <tbody>${rowsHtml}</tbody>
       </table>
 
-      <p style="text-align:right;font-size:16px;font-weight:600;margin:0 0 16px;">Total Order Amount: ${escapeHtml(money(order.totalAmount))}</p>
+      <p style="text-align:right;font-size:16px;font-weight:600;margin:0 0 16px;">Total Order Amount: ${escapeHtml(money(order.totalAmount, cur))}</p>
       <p style="font-size:12px;color:#66625c;border-top:1px solid #e4e4e4;padding-top:12px;margin:0;">
         ${escapeHtml(brandLine)} · ${escapeHtml(order.shopLocation)} · ${escapeHtml(order.shopDelivery)}
       </p>

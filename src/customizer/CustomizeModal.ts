@@ -1,4 +1,5 @@
 import {
+  formatPrice,
   getLang,
   getLocalizedColorName,
   getLocalizedProduct,
@@ -60,8 +61,8 @@ const REMOVABLE_SLOTS = new Set<CustomizerSlot>([
   'scarf'
 ]);
 
-const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-const formatMoney = (n: number) => moneyFmt.format(n);
+const formatMoney = (n: number) =>
+  formatPrice(n, getLang(), getLiveStoreInfo().currency || 'IQD');
 
 function escapeHtml(str: string): string {
   return String(str)

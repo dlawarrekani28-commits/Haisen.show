@@ -50,7 +50,7 @@ export const shops = pgTable('shops', {
   phonesJson: text('phones_json').notNull().default('[]'),
   whatsappNumber: text('whatsapp_number').notNull().default(''),
   orderEmail: text('order_email').notNull().default(''),
-  currency: text('currency').notNull().default('USD'),
+  currency: text('currency').notNull().default('IQD'),
   isFlagship: boolean('is_flagship').notNull().default(false),
   createdByUid: text('created_by_uid').notNull().default(''),
   createdAt: timestamp('created_at').notNull().defaultNow(),

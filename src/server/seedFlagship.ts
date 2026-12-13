@@ -1,7 +1,10 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
+  customers,
   garmentRenderAssets,
+  orderItems,
+  orders,
   productImages,
   products,
   productVariants,
@@ -46,6 +49,95 @@ interface RawLook {
 
 async function backfillFlagshipTranslations(shopId: number): Promise<void> {
   const [shop] = await db.select().from(shops).where(eq(shops.id, shopId)).limit(1);
+  if (shop && shop.currency === 'USD') {
+    await db.transaction(async (tx) => {
+      const existingShopProds = await tx
+        .select({
+          id: products.id,
+          sellingPriceCents: products.sellingPriceCents,
+          wholesaleCostCents: products.wholesaleCostCents
+        })
+        .from(products)
+        .where(eq(products.shopId, shopId));
+
+      for (const p of existingShopProds) {
+        await tx
+          .update(products)
+          .set({
+            sellingPriceCents: Math.round((p.sellingPriceCents / 100) * 1500),
+            wholesaleCostCents:
+              typeof p.wholesaleCostCents === 'number'
+                ? Math.round((p.wholesaleCostCents / 100) * 1500)
+                : null
+          })
+          .where(and(eq(products.id, p.id), eq(products.shopId, shopId)));
+      }
+
+      const existingOrders = await tx
+        .select({
+          id: orders.id,
+          totalAmountCents: orders.totalAmountCents,
+          totalCostCents: orders.totalCostCents
+        })
+        .from(orders)
+        .where(eq(orders.shopId, shopId));
+
+      for (const o of existingOrders) {
+        await tx
+          .update(orders)
+          .set({
+            totalAmountCents: Math.round((o.totalAmountCents / 100) * 1500),
+            totalCostCents:
+              typeof o.totalCostCents === 'number'
+                ? Math.round((o.totalCostCents / 100) * 1500)
+                : null
+          })
+          .where(and(eq(orders.id, o.id), eq(orders.shopId, shopId)));
+      }
+
+      const existingOrderItems = await tx
+        .select({
+          id: orderItems.id,
+          unitPriceCents: orderItems.unitPriceCents,
+          unitCostCents: orderItems.unitCostCents,
+          lineTotalCents: orderItems.lineTotalCents
+        })
+        .from(orderItems)
+        .where(eq(orderItems.shopId, shopId));
+
+      for (const it of existingOrderItems) {
+        await tx
+          .update(orderItems)
+          .set({
+            unitPriceCents: Math.round((it.unitPriceCents / 100) * 1500),
+            unitCostCents:
+              typeof it.unitCostCents === 'number'
+                ? Math.round((it.unitCostCents / 100) * 1500)
+                : null,
+            lineTotalCents: Math.round((it.lineTotalCents / 100) * 1500)
+          })
+          .where(and(eq(orderItems.id, it.id), eq(orderItems.shopId, shopId)));
+      }
+
+      const existingCustomers = await tx
+        .select({ id: customers.id, totalSpentCents: customers.totalSpentCents })
+        .from(customers)
+        .where(eq(customers.shopId, shopId));
+
+      for (const c of existingCustomers) {
+        await tx
+          .update(customers)
+          .set({ totalSpentCents: Math.round((c.totalSpentCents / 100) * 1500) })
+          .where(and(eq(customers.id, c.id), eq(customers.shopId, shopId)));
+      }
+
+      await tx
+        .update(shops)
+        .set({ currency: 'IQD', updatedAt: new Date() })
+        .where(eq(shops.id, shopId));
+    });
+  }
+
   if (shop && (!shop.kurdishName || !shop.heroTitleAr || !shop.heroTitleKu)) {
     await db
       .update(shops)
@@ -155,7 +247,7 @@ export async function ensureFlagshipSeeded(): Promise<void> {
             phonesJson: JSON.stringify(STORE_INFO.phones),
             whatsappNumber: '9647732517586',
             orderEmail: defaultOrderEmail,
-            currency: 'USD',
+            currency: 'IQD',
             isFlagship: true
           })
           .returning({ id: shops.id });
@@ -196,7 +288,7 @@ export async function ensureFlagshipSeeded(): Promise<void> {
               description: item.description || '',
               descriptionAr: tr?.descriptionAr || '',
               descriptionKu: tr?.descriptionKu || '',
-              sellingPriceCents: Math.round(Number(item.price) * 100),
+              sellingPriceCents: Math.round(Number(item.price)),
               wholesaleCostCents: null,
               primaryImageUrl: item.image,
               isAvailable: true,

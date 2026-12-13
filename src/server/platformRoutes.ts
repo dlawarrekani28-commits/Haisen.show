@@ -199,19 +199,22 @@ export function createPlatformRouter(): express.Router {
       res.json({
         shops: shopRows.map((s) => {
           const ord = orderStatsByShop.get(s.id) || { count: 0, revenueCents: 0 };
+          const factor = s.currency === 'IQD' ? 1 : 100;
+          const decimals = s.currency === 'IQD' ? 0 : 2;
           return {
             id: s.id,
             slug: s.slug,
             name: s.name,
             arabicName: s.arabicName,
             status: s.status,
+            currency: s.currency,
             location: s.location,
             whatsappNumber: s.whatsappNumber,
             orderEmail: s.orderEmail,
             isFlagship: s.isFlagship,
             productCount: prodCountByShop.get(s.id) || 0,
             orderCount: ord.count,
-            totalRevenue: Number((ord.revenueCents / 100).toFixed(2)),
+            totalRevenue: Number((ord.revenueCents / factor).toFixed(decimals)),
             owners: accountsByShop.get(s.id) || [],
             createdAt: s.createdAt.toISOString()
           };
@@ -272,7 +275,7 @@ export function createPlatformRouter(): express.Router {
             phonesJson: JSON.stringify(whatsappNumber ? [whatsappNumber] : []),
             whatsappNumber,
             orderEmail,
-            currency: 'USD',
+            currency: 'IQD',
             isFlagship: false,
             createdByUid: req.superAdmin!.uid
           })

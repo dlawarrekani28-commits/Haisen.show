@@ -1,4 +1,6 @@
 import {
+  formatPrice,
+  getLang,
   getLocalizedShopStatus,
   getLocalizedStoreInfo,
   renderLanguageSwitcherHtml,
@@ -29,6 +31,7 @@ interface PlatformShopRow {
   arabicName: string;
   kurdishName?: string;
   status: 'active' | 'suspended' | 'pending';
+  currency?: string;
   location: string;
   whatsappNumber: string;
   orderEmail: string;
@@ -55,8 +58,8 @@ interface AuditRow {
   createdAt: string;
 }
 
-const moneyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-const fmtMoney = (n: number) => moneyFmt.format(Number.isFinite(n) ? n : 0);
+const fmtMoney = (n: number, currency = 'IQD') =>
+  formatPrice(Number.isFinite(n) ? n : 0, getLang(), currency);
 
 function escapeHtml(str: string): string {
   return String(str)
@@ -437,7 +440,7 @@ export class PlatformPortal {
                       </div>
                       <div class="pr-shop-metrics">
                         <span>${escapeHtml(t('platform.shopMeta', { slug: s.slug, products: s.productCount, orders: s.orderCount, accounts: s.owners.length }))}</span>
-                        <span class="pr-num">${fmtMoney(s.totalRevenue)}</span>
+                        <span class="pr-num">${fmtMoney(s.totalRevenue, s.currency || 'IQD')}</span>
                       </div>
                     </div>
 
