@@ -277,10 +277,28 @@ export async function loadStorefront(slug: string): Promise<{ ok: boolean; error
     });
     const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
 
-    if (!res.ok || !data) {
+    const isValidStorePayload =
+      res.ok &&
+      data !== null &&
+      typeof data['storeInfo'] === 'object' &&
+      data['storeInfo'] !== null &&
+      Array.isArray(data['items']);
+
+    if (!isValidStorePayload) {
+      const apiCode = data && typeof data['code'] === 'string' ? data['code'] : '';
       const msg =
         (data && typeof data['error'] === 'string' && data['error']) ||
         'This store is currently unavailable.';
+
+      // On static deployments (e.g. Cloudflare Workers/Pages without the Node+DB server),
+      // /api/* returns 404 or SPA HTML instead of JSON. Keep the flagship HAISEN showroom
+      // active unless the real backend explicitly reports SHOP_SUSPENDED.
+      if (cleanSlug === 'haisen' && apiCode !== 'SHOP_SUSPENDED') {
+        storefrontUnavailableError = '';
+        notifyStoreListeners();
+        return { ok: true };
+      }
+
       storefrontUnavailableError = msg;
       if (cleanSlug !== 'haisen') {
         items = [];
@@ -320,10 +338,30 @@ export async function loadStorefront(slug: string): Promise<{ ok: boolean; error
 export async function fetchActiveStoreDirectory(): Promise<PublicStoreSummary[]> {
   try {
     const res = await fetch('/api/stores', { cache: 'no-store' });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { stores?: PublicStoreSummary[] };
-    return Array.isArray(data.stores) ? data.stores : [];
+    if (res.ok) {
+      const data = (await res.json().catch(() => null)) as { stores?: PublicStoreSummary[] } | null;
+      if (data && Array.isArray(data.stores)) {
+        return data.stores;
+      }
+    }
   } catch {
-    return [];
+    // fallback to flagship store entry when static hosting has no API server
   }
+  return [
+    {
+      id: 1,
+      slug: DEFAULT_STORE_INFO.slug,
+      name: DEFAULT_STORE_INFO.name,
+      arabicName: DEFAULT_STORE_INFO.arabicName,
+      kurdishName: DEFAULT_STORE_INFO.kurdishName,
+      tagline: DEFAULT_STORE_INFO.offerings,
+      taglineAr: DEFAULT_STORE_INFO.taglineAr,
+      taglineKu: DEFAULT_STORE_INFO.taglineKu,
+      location: DEFAULT_STORE_INFO.location,
+      locationAr: DEFAULT_STORE_INFO.locationAr,
+      locationKu: DEFAULT_STORE_INFO.locationKu,
+      isFlagship: true
+    }
+  ];
 }
+

@@ -685,8 +685,20 @@ class StylingBag {
       });
       const data = await res.json().catch(() => null);
 
-      if (!res.ok || !data || !data.ok || !data.order) {
-        const msg = translateApiError(data && data.error, data && data.code);
+      if (!data) {
+        const lang = getLang();
+        const fallbackMsg =
+          lang === 'ar'
+            ? 'الطلب المباشر عبر الموقع يتطلب اتصال الخادم حالياً. يمكنك إرسال طلبك فوراً عبر زر واتساب أدناه.'
+            : lang === 'ku'
+              ? 'ناردنی داواکاری ئۆنلاین لە ئێستادا پێویستی بە سێرڤەر هەیە. دەتوانیت داواکارییەکەت ڕاستەوخۆ لە ڕێگەی دوگمەی واتسئەپ لە خوارەوە بنێریت.'
+              : 'Online checkout requires the live store server. Please tap "Order via WhatsApp" below to send your order directly.';
+        this.showCheckoutError(fallbackMsg);
+        return;
+      }
+
+      if (!res.ok || !data.ok || !data.order) {
+        const msg = translateApiError(data.error, data.code);
         this.showCheckoutError(msg);
         return;
       }
