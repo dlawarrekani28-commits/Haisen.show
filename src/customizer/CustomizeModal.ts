@@ -602,8 +602,12 @@ export class CustomizeModal {
 
   private renderStage() {
     const resolved = resolveStageVisual(this.modelIndex, this.outfit);
+    const isClothingOnly = resolved.displayMode === 'garment_flat';
+
+    this.stageWrapEl?.classList.toggle('is-clothing-only', isClothingOnly);
 
     if (this.photoEl) {
+      this.photoEl.classList.toggle('is-clothing-only', isClothingOnly);
       if (this.photoEl.getAttribute('src') !== resolved.primaryPhotoUrl) {
         this.photoEl.src = resolved.primaryPhotoUrl;
       }

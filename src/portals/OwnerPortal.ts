@@ -18,6 +18,7 @@ import {
   downloadPdfReport,
   parseCsvProductsText
 } from '../lib/reportExport.ts';
+import type { RunwayBgProgress } from '../utils/runwayBgRemoval.ts';
 
 type OwnerTab =
   | 'overview'
@@ -171,7 +172,10 @@ interface OwnerProductImage {
   id?: number;
   url: string;
   colorName: string;
+  variantId?: number | null;
+  variantIndex?: number | null;
   altText?: string;
+  sortOrder?: number;
   isPrimary?: boolean;
 }
 
@@ -197,6 +201,7 @@ interface OwnerProduct {
   isNewArrival?: boolean;
   discountPercent?: number;
   isArchived?: boolean;
+  hasHistory?: boolean;
   primaryImageUrl: string;
   images: OwnerProductImage[];
   variants: OwnerVariant[];
@@ -208,6 +213,8 @@ interface OwnerProduct {
   incomingStock?: number;
   damagedStock?: number;
   returnedInspectStock?: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 interface OwnerOrder {
@@ -269,6 +276,9 @@ interface OwnerRunwayModel {
   description: string;
   image640Url: string;
   image1080Url: string;
+  originalImageUrl?: string;
+  cutoutImageUrl?: string;
+  activeImageMode?: 'original' | 'cutout' | string;
 }
 
 interface OwnerRunwayPin {
@@ -284,6 +294,7 @@ interface OwnerRenderAsset {
   id: number;
   productId: number;
   runwayModelId: number | null;
+  variantId?: number | null;
   colorName: string;
   assetType: string;
   assetUrl: string;
@@ -482,13 +493,124 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-async function readImageFileAsDataUrl(file: File): Promise<string> {
+const ALLOWED_IMAGE_MIME = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif'
+]);
+const ALLOWED_IMAGE_EXT_RE = /\.(jpe?g|png|webp|heic|heif)$/i;
+
+function isHeicLikeFile(file: File): boolean {
+  const mime = (file.type || '').toLowerCase();
+  return mime === 'image/heic' || mime === 'image/heif' || /\.(heic|heif)$/i.test(file.name);
+}
+
+function isAllowedImageFile(file: File): boolean {
+  if (file.type && ALLOWED_IMAGE_MIME.has(file.type.toLowerCase())) return true;
+  if (!file.type && ALLOWED_IMAGE_EXT_RE.test(file.name)) return true;
+  return ALLOWED_IMAGE_EXT_RE.test(file.name) && file.type.startsWith('image/');
+}
+
+function readRawFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('Could not read selected image file.'));
     reader.readAsDataURL(file);
   });
+}
+
+async function normalizeUploadBlobToDataUrl(source: Blob | string, targetMime: string): Promise<string> {
+  const maxDim = 2200;
+  let bitmap: ImageBitmap | null = null;
+  let objectUrl = '';
+  try {
+    if (typeof createImageBitmap === 'function' && source instanceof Blob) {
+      try {
+        bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' });
+      } catch {
+        bitmap = null;
+      }
+    }
+    if (bitmap) {
+      let width = bitmap.width;
+      let height = bitmap.height;
+      if (width > maxDim || height > maxDim) {
+        const scale = maxDim / Math.max(width, height);
+        width = Math.max(1, Math.round(width * scale));
+        height = Math.max(1, Math.round(height * scale));
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        return typeof source === 'string' ? source : await readRawFileAsDataUrl(source as File);
+      }
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const outMime = targetMime === 'image/png' ? 'image/png' : targetMime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+      return canvas.toDataURL(outMime, 0.9);
+    }
+
+    const srcUrl =
+      typeof source === 'string'
+        ? source
+        : (objectUrl = URL.createObjectURL(source));
+
+    return await new Promise<string>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (width > maxDim || height > maxDim) {
+          const scale = maxDim / Math.max(width, height);
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(typeof source === 'string' ? source : srcUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const outMime = targetMime === 'image/png' ? 'image/png' : targetMime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+        resolve(canvas.toDataURL(outMime, 0.9));
+      };
+      img.onerror = () => reject(new Error('Selected image could not be decoded.'));
+      img.src = srcUrl;
+    });
+  } finally {
+    if (bitmap) bitmap.close();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function readImageFileAsDataUrl(file: File): Promise<string> {
+  if (!isAllowedImageFile(file)) {
+    throw new Error(t('owner.invalidImageFormat'));
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error(t('owner.imageTooLarge'));
+  }
+  if (isHeicLikeFile(file) || file.size > 4 * 1024 * 1024) {
+    const targetMime = isHeicLikeFile(file) ? 'image/jpeg' : file.type || 'image/jpeg';
+    let dataUrl = await normalizeUploadBlobToDataUrl(file, targetMime);
+    if (dataUrl.length > 13.5 * 1024 * 1024) {
+      dataUrl = await normalizeUploadBlobToDataUrl(dataUrl, 'image/jpeg');
+    }
+    return dataUrl;
+  }
+  let dataUrl = await readRawFileAsDataUrl(file);
+  if (dataUrl.length > 13.5 * 1024 * 1024) {
+    dataUrl = await normalizeUploadBlobToDataUrl(dataUrl, 'image/jpeg');
+  }
+  return dataUrl;
 }
 
 const REPORT_TYPES = [
@@ -541,6 +663,53 @@ const MOVEMENT_TYPES = [
   'location_transfer'
 ];
 
+function normalizePortalSearchText(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ك/g, 'ک')
+    .replace(/[يىئ]/g, 'ی');
+}
+
+function renderTrashIconSvg(): string {
+  return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>`;
+}
+
+type PendingPublishPreview =
+  | {
+      kind: 'model';
+      name: string;
+      subtitle: string;
+      description: string;
+      imageUrl: string;
+      originalImageUrl: string;
+      cutoutImageUrl: string;
+      activeImageMode: 'original' | 'cutout';
+      previewCode: string;
+      nextIndex: number;
+    }
+  | {
+      kind: 'asset';
+      productId: number;
+      runwayModelId: number | null;
+      variantId: number | null;
+      colorName: string;
+      assetType: 'on_model_photo' | 'ai_preview' | 'garment_flat';
+      assetUrl: string;
+      secondaryUrl: string;
+      caption: string;
+    }
+  | {
+      kind: 'pins';
+      modelId: number;
+      newProductId: number;
+      posX: number;
+      posY: number;
+      pins: Array<{ productId: number; posX: number; posY: number }>;
+    };
+
 export class OwnerPortal {
   private root: HTMLElement;
   private onNavigate: (path: string) => void;
@@ -592,15 +761,99 @@ export class OwnerPortal {
   private reportData: ReportResult | null = null;
 
   // UI filters & modals
+  private serverBrands: string[] = [];
+  private serverFilteredProducts: OwnerProduct[] | null = null;
+  private productSearchTimer: number | null = null;
+  private inventorySearchTimer: number | null = null;
+
   private productSearch = '';
   private productCategoryFilter = 'all';
+  private productBrandFilter = 'all';
+  private productStockFilter: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock' = 'all';
+  private productPubFilter: 'all' | 'published' | 'unpublished' | 'archived' = 'all';
+  private productSort: 'newest' | 'oldest' | 'name_asc' | 'price_desc' | 'price_asc' | 'stock_desc' | 'stock_asc' = 'newest';
   private showArchivedProducts = false;
-  private inventoryFilter: 'all' | 'low' | 'out' | 'incoming' | 'damaged' | 'inspect' = 'all';
+
+  private inventorySearch = '';
+  private inventoryCategoryFilter = 'all';
+  private inventoryBrandFilter = 'all';
+  private inventoryFilter: 'all' | 'in_stock' | 'low' | 'out' | 'incoming' | 'damaged' | 'inspect' = 'all';
+  private inventorySort: 'newest' | 'oldest' | 'name_asc' | 'price_desc' | 'price_asc' | 'stock_desc' | 'stock_asc' = 'newest';
+
+  private deletingProduct: OwnerProduct | null = null;
+  private deletingProductBusy = false;
+  private deleteConfirmError = '';
   private supplierSearch = '';
 
   private editingProduct: Partial<OwnerProduct> | null = null;
   private editingVariants: OwnerVariant[] = [];
   private editingImages: OwnerProductImage[] = [];
+  private uploadProgress: { current: number; total: number; target: string } | null = null;
+  private uploadError = '';
+  private replaceImageIdx: number | null = null;
+  private pendingCameraReview: {
+    file: File;
+    previewUrl: string;
+    target: 'product' | 'product-replace' | 'model' | 'render-asset' | 'render-garment' | 'expense';
+    replaceIdx?: number;
+  } | null = null;
+  private modelDraft: {
+    name: string;
+    subtitle: string;
+    description: string;
+    imageUrl: string;
+    originalImageUrl: string;
+    cutoutImageUrl: string;
+    activeImageMode: 'original' | 'cutout';
+  } = {
+    name: '',
+    subtitle: '',
+    description: '',
+    imageUrl: '',
+    originalImageUrl: '',
+    cutoutImageUrl: '',
+    activeImageMode: 'original'
+  };
+  private bgRemovalJob: {
+    targetModelId: number | null;
+    originalUrl: string;
+    sourceFile: File | null;
+    status: 'processing' | 'ready' | 'error';
+    progress: number;
+    message: string;
+    provider: 'webgpu' | 'wasm' | '';
+    width: number;
+    height: number;
+    cutoutDataUrl: string;
+    cutoutSavedUrl: string;
+    errorMessage: string;
+    diagnosticDetails: string;
+    stageBg: 'checker' | 'white' | 'dark';
+    savingDecision: boolean;
+    abortController: AbortController | null;
+  } | null = null;
+  private togglingModelImageId: number | null = null;
+  private pinDraftByModel: Record<number, { productId: string; posX: string; posY: string }> = {};
+  private pendingPublishPreview: PendingPublishPreview | null = null;
+  private publishingPreviewBusy = false;
+  private publishPreviewError = '';
+  private deletingRunwayModel: OwnerRunwayModel | null = null;
+  private deletingModelBusy = false;
+  private deleteModelError = '';
+
+  private runwayDraft = {
+    productId: '',
+    runwayModelId: '',
+    variantId: '',
+    assetType: 'on_model_photo',
+    colorName: '',
+    assetUrl: '',
+    secondaryUrl: '',
+    caption: ''
+  };
+  private tryOnGenerating = false;
+  private tryOnError = '';
+  private tryOnLastPreview: { previewUrl: string; garmentImageUrl: string; modelImageUrl: string } | null = null;
 
   private showStockMoveModal = false;
   private editingSupplier: Partial<SupplierRow> | null = null;
@@ -736,10 +989,13 @@ export class OwnerPortal {
     if (prodRes.ok) {
       const d = (await prodRes.json()) as {
         categories: Array<{ slug: string; label: string }>;
+        brands?: string[];
         products: OwnerProduct[];
       };
       this.categories = d.categories || [];
+      this.serverBrands = d.brands || [];
       this.products = d.products || [];
+      this.serverFilteredProducts = null;
     }
     if (ordRes.ok) {
       const d = (await ordRes.json()) as { orders: OwnerOrder[] };
@@ -929,8 +1185,8 @@ export class OwnerPortal {
       this.editingVariants = product.variants.map((v) => ({ ...v }));
       this.editingImages =
         product.images.length > 0
-          ? product.images.map((im) => ({ ...im }))
-          : [{ url: product.primaryImageUrl, colorName: '' }];
+          ? product.images.map((im) => ({ ...im, variantId: im.variantId ?? null }))
+          : [{ url: product.primaryImageUrl, colorName: '', variantId: null, isPrimary: true }];
     } else {
       this.editingProduct = {
         name: '',
@@ -960,24 +1216,247 @@ export class OwnerPortal {
       ];
       this.editingImages = [];
     }
+    this.uploadError = '';
+    this.uploadProgress = null;
     this.render();
   }
 
-  private async uploadDeviceImages(files: FileList): Promise<string[]> {
+  private async uploadDeviceImages(files: FileList | File[], target = 'product'): Promise<string[]> {
+    const fileArr = Array.from(files).slice(0, 8);
+    if (!fileArr.length) return [];
     const urls: string[] = [];
-    for (const file of Array.from(files).slice(0, 6)) {
-      const dataUrl = await readImageFileAsDataUrl(file);
-      const res = await this.ownerFetch('/api/owner/media', {
-        method: 'POST',
-        body: JSON.stringify({ dataUrl })
-      });
-      const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
-      if (!res.ok || !data.url) {
-        throw new Error(translateApiError(data.error));
+    this.uploadError = '';
+    try {
+      for (let i = 0; i < fileArr.length; i++) {
+        this.uploadProgress = { current: i + 1, total: fileArr.length, target };
+        this.render();
+        const dataUrl = await readImageFileAsDataUrl(fileArr[i]);
+        const res = await this.ownerFetch('/api/owner/media', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl })
+        });
+        const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+        if (!res.ok || !data.url) {
+          throw new Error(translateApiError(data.error) || data.error || t('portal.requestFailed', { status: res.status }));
+        }
+        urls.push(data.url);
       }
-      urls.push(data.url);
+      return urls;
+    } catch (err) {
+      this.uploadError = err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Upload' });
+      throw err;
+    } finally {
+      this.uploadProgress = null;
+      this.render();
     }
-    return urls;
+  }
+
+  private closeCameraReview() {
+    if (this.pendingCameraReview?.previewUrl) {
+      URL.revokeObjectURL(this.pendingCameraReview.previewUrl);
+    }
+    this.pendingCameraReview = null;
+  }
+
+  private openCameraReview(
+    file: File,
+    target: 'product' | 'product-replace' | 'model' | 'render-asset' | 'render-garment' | 'expense',
+    replaceIdx?: number
+  ) {
+    if (!isAllowedImageFile(file)) {
+      this.uploadError = t('owner.invalidImageFormat');
+      this.onToast(this.uploadError);
+      this.render();
+      return;
+    }
+    this.closeCameraReview();
+    const previewUrl = URL.createObjectURL(file);
+    this.pendingCameraReview = { file, previewUrl, target, replaceIdx };
+    this.render();
+  }
+
+  private async applyUploadedUrlsToTarget(
+    urls: string[],
+    target: 'product' | 'product-replace' | 'model' | 'render-asset' | 'render-garment' | 'expense',
+    replaceIdx?: number
+  ) {
+    if (!urls.length) return;
+    if (target === 'product') {
+      const hadImages = this.editingImages.length > 0;
+      urls.forEach((url, idx) => {
+        this.editingImages.push({
+          url,
+          colorName: '',
+          variantId: null,
+          isPrimary: !hadImages && idx === 0
+        });
+      });
+      this.render();
+      this.onToast(t('common.itemsCount', { count: urls.length }));
+    } else if (target === 'product-replace' && typeof replaceIdx === 'number' && this.editingImages[replaceIdx]) {
+      this.editingImages[replaceIdx].url = urls[0];
+      this.replaceImageIdx = null;
+      this.render();
+      this.onToast(t('common.save'));
+    } else if (target === 'model') {
+      await this.handleRunwayModelImageUploaded(urls[0], null);
+    } else if (target === 'render-asset') {
+      this.runwayDraft.assetUrl = urls[0];
+      this.render();
+      this.onToast(t('common.save'));
+    } else if (target === 'render-garment') {
+      this.runwayDraft.secondaryUrl = urls[0];
+      this.render();
+      this.onToast(t('common.save'));
+    } else if (target === 'expense') {
+      this.expenseReceiptUrl = urls[0];
+      this.render();
+      this.onToast(t('common.save'));
+    }
+  }
+
+  private async uploadDataUrlToShopMedia(dataUrl: string): Promise<string> {
+    const res = await this.ownerFetch('/api/owner/media', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl })
+    });
+    const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+    if (!res.ok || !data.url) {
+      throw new Error(translateApiError(data.error) || data.error || t('portal.requestFailed', { status: res.status }));
+    }
+    return data.url;
+  }
+
+  private syncRunwayModelFormDraft() {
+    const form = document.getElementById('op-runway-model-form') as HTMLFormElement | null;
+    if (!form) return;
+    const nameEl = form.elements.namedItem('name') as HTMLInputElement | null;
+    const subEl = form.elements.namedItem('subtitle') as HTMLInputElement | null;
+    const descEl = form.elements.namedItem('description') as HTMLTextAreaElement | null;
+    if (nameEl) this.modelDraft.name = nameEl.value;
+    if (subEl) this.modelDraft.subtitle = subEl.value;
+    if (descEl) this.modelDraft.description = descEl.value;
+  }
+
+  private async handleRunwayModelImageUploaded(originalUrl: string, sourceFile: File | null) {
+    this.syncRunwayModelFormDraft();
+    this.modelDraft.originalImageUrl = originalUrl;
+    this.modelDraft.cutoutImageUrl = '';
+    this.modelDraft.activeImageMode = 'original';
+    this.modelDraft.imageUrl = originalUrl;
+    const urlInput = document.getElementById('op-model-image-url') as HTMLInputElement | null;
+    if (urlInput) urlInput.value = originalUrl;
+    await this.startRunwayBgRemoval(null, originalUrl, null);
+  }
+
+  private async startRunwayBgRemoval(
+    targetModelId: number | null,
+    originalUrl: string,
+    sourceFile: File | null
+  ) {
+    this.syncRunwayModelFormDraft();
+    if (this.bgRemovalJob?.abortController) {
+      this.bgRemovalJob.abortController.abort();
+    }
+    const abortController = new AbortController();
+    const job = {
+      targetModelId,
+      originalUrl,
+      sourceFile,
+      status: 'processing' as const,
+      progress: 0.02,
+      message: t('owner.bgProcessingMsg'),
+      provider: '' as '' | 'webgpu' | 'wasm',
+      width: 0,
+      height: 0,
+      cutoutDataUrl: '',
+      cutoutSavedUrl: '',
+      errorMessage: '',
+      diagnosticDetails: '',
+      stageBg: 'checker' as const,
+      savingDecision: false,
+      abortController
+    };
+    this.bgRemovalJob = job;
+    this.render();
+
+    try {
+      const { removeRunwayModelBackground } = await import('../utils/runwayBgRemoval.ts');
+      const result = await removeRunwayModelBackground(sourceFile || originalUrl, {
+        signal: abortController.signal,
+        onProgress: (p: RunwayBgProgress) => {
+          if (this.bgRemovalJob !== job) return;
+          job.progress = p.progress;
+          job.message = p.message || t('owner.bgProcessingMsg');
+          this.updateBgRemovalProgressDom(job);
+        }
+      });
+      if (this.bgRemovalJob !== job) return;
+      if (!result.dataUrl || !result.dataUrl.startsWith('data:image/png;base64,')) {
+        throw new Error('Generated transparent PNG was empty. Please retry or keep the original image.');
+      }
+      this.bgRemovalJob = {
+        ...job,
+        status: 'ready',
+        progress: 1,
+        message: '',
+        provider: result.provider,
+        width: result.width,
+        height: result.height,
+        cutoutDataUrl: result.dataUrl,
+        errorMessage: '',
+        diagnosticDetails: '',
+        abortController: null
+      };
+      this.render();
+    } catch (err) {
+      if (this.bgRemovalJob !== job || abortController.signal.aborted) return;
+      const errObj = err as {
+        message?: string;
+        stage?: string;
+        diagnostics?: Array<{ stage: string; status: string; detail: string; durationMs: number }>;
+      };
+      const errMsg =
+        err instanceof Error && err.message
+          ? err.message
+          : typeof err === 'string' && err.trim()
+          ? err
+          : t('owner.bgFailedKeepSafe');
+      const diagEntries = Array.isArray(errObj?.diagnostics) ? errObj.diagnostics : [];
+      const diagnosticDetails = diagEntries
+        .map((d) => `${d.stage} [${d.status}, ${d.durationMs}ms]: ${d.detail}`)
+        .join('\n');
+      void this.ownerFetch('/api/owner/bg-diagnostics', {
+        method: 'POST',
+        body: JSON.stringify({
+          stage: errObj?.stage || 'unknown',
+          errorMessage: errMsg,
+          userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+          diagnostics: diagEntries
+        })
+      }).catch(() => undefined);
+      this.bgRemovalJob = {
+        ...job,
+        status: 'error',
+        progress: 0,
+        message: '',
+        errorMessage: errMsg,
+        diagnosticDetails,
+        abortController: null
+      };
+      this.render();
+      this.onToast(errMsg);
+    }
+  }
+
+  private updateBgRemovalProgressDom(job: { progress: number; message: string }) {
+    const pct = Math.max(2, Math.min(100, Math.round(job.progress * 100)));
+    const bar = document.getElementById('op-bg-progress-fill') as HTMLElement | null;
+    const msgEl = document.getElementById('op-bg-progress-msg') as HTMLElement | null;
+    const pctEl = document.getElementById('op-bg-progress-pct') as HTMLElement | null;
+    if (bar) bar.style.width = `${pct}%`;
+    if (msgEl) msgEl.textContent = job.message;
+    if (pctEl) pctEl.textContent = `${pct}%`;
   }
 
   private async saveProductForm(form: HTMLFormElement) {
@@ -1513,49 +1992,103 @@ export class OwnerPortal {
       if (form.id === 'op-runway-model-form') {
         e.preventDefault();
         const fd = new FormData(form);
-        const res = await this.ownerFetch('/api/owner/runway/models', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: String(fd.get('name') || ''),
-            subtitle: String(fd.get('subtitle') || ''),
-            description: String(fd.get('description') || ''),
-            imageUrl: String(fd.get('imageUrl') || '')
-          })
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        if (!res.ok) {
-          this.onToast(translateApiError(data.error));
+        const name = String(fd.get('name') || '').trim();
+        const subtitle = String(fd.get('subtitle') || '').trim();
+        const description = String(fd.get('description') || '').trim();
+        const imageUrl = String(fd.get('imageUrl') || '').trim();
+        const isSameKnown =
+          imageUrl === this.modelDraft.cutoutImageUrl || imageUrl === this.modelDraft.originalImageUrl;
+        const originalImageUrl = isSameKnown ? this.modelDraft.originalImageUrl || imageUrl : imageUrl;
+        const cutoutImageUrl = isSameKnown ? this.modelDraft.cutoutImageUrl || '' : '';
+        const activeImageMode: 'original' | 'cutout' =
+          cutoutImageUrl && imageUrl === cutoutImageUrl ? 'cutout' : 'original';
+
+        this.modelDraft = {
+          name,
+          subtitle,
+          description,
+          imageUrl,
+          originalImageUrl,
+          cutoutImageUrl,
+          activeImageMode
+        };
+        if (!name || !imageUrl) {
+          this.onToast(t('owner.errModelRequired'));
           return;
         }
-        await this.loadAllOwnerData();
+        const nextIndex = this.runwayModels.reduce((max, m) => Math.max(max, m.modelIndex), -1) + 1;
+        const previewCode = String(nextIndex + 1).padStart(2, '0');
+        this.publishPreviewError = '';
+        this.publishingPreviewBusy = false;
+        this.pendingPublishPreview = {
+          kind: 'model',
+          name,
+          subtitle: subtitle || `Model ${previewCode}`,
+          description,
+          imageUrl,
+          originalImageUrl,
+          cutoutImageUrl,
+          activeImageMode,
+          previewCode,
+          nextIndex
+        };
         this.render();
-        this.onToast(t('owner.savedModel'));
         return;
       }
 
       if (form.id === 'op-render-asset-form') {
         e.preventDefault();
         const fd = new FormData(form);
-        const res = await this.ownerFetch('/api/owner/runway/assets', {
-          method: 'POST',
-          body: JSON.stringify({
-            productId: Number(fd.get('productId')),
-            runwayModelId: Number(fd.get('runwayModelId')) || null,
-            colorName: String(fd.get('colorName') || ''),
-            assetType: String(fd.get('assetType') || 'on_model_photo'),
-            assetUrl: String(fd.get('assetUrl') || ''),
-            secondaryUrl: String(fd.get('secondaryUrl') || ''),
-            caption: String(fd.get('caption') || '')
-          })
-        });
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        if (!res.ok) {
-          this.onToast(translateApiError(data.error));
+        const productId = Number(fd.get('productId'));
+        const runwayModelId = Number(fd.get('runwayModelId')) || null;
+        const variantId = Number(fd.get('variantId')) || null;
+        const colorName = String(fd.get('colorName') || '').trim();
+        const rawAssetType = String(fd.get('assetType') || 'on_model_photo').trim();
+        const assetType: 'on_model_photo' | 'ai_preview' | 'garment_flat' =
+          rawAssetType === 'ai_preview' || rawAssetType === 'garment_flat' ? rawAssetType : 'on_model_photo';
+        let assetUrl = String(fd.get('assetUrl') || '').trim();
+        const secondaryUrl = String(fd.get('secondaryUrl') || '').trim();
+        const caption = String(fd.get('caption') || '').trim();
+
+        const prod = this.products.find((p) => p.id === productId);
+        if (!productId || !prod) {
+          this.onToast(t('owner.errProductRequired'));
           return;
         }
-        await this.loadAllOwnerData();
+
+        const resolvedSource = secondaryUrl || prod.primaryImageUrl || '';
+        if (assetType === 'garment_flat' && !assetUrl && resolvedSource) {
+          assetUrl = resolvedSource;
+        } else if (assetType === 'ai_preview' && !assetUrl) {
+          const selModel = runwayModelId ? this.runwayModels.find((m) => m.id === runwayModelId) : null;
+          assetUrl = selModel?.image1080Url || selModel?.image640Url || resolvedSource;
+        }
+
+        this.runwayDraft = {
+          productId: String(productId),
+          runwayModelId: runwayModelId ? String(runwayModelId) : '',
+          variantId: variantId ? String(variantId) : '',
+          assetType,
+          colorName,
+          assetUrl,
+          secondaryUrl: resolvedSource,
+          caption
+        };
+
+        this.publishPreviewError = '';
+        this.publishingPreviewBusy = false;
+        this.pendingPublishPreview = {
+          kind: 'asset',
+          productId,
+          runwayModelId,
+          variantId,
+          colorName,
+          assetType,
+          assetUrl,
+          secondaryUrl: resolvedSource,
+          caption
+        };
         this.render();
-        this.onToast(t('owner.savedAsset'));
       }
     });
 
@@ -1565,13 +2098,75 @@ export class OwnerPortal {
 
       if (tgt.id === 'op-prod-cat') {
         this.productCategoryFilter = (tgt as HTMLSelectElement).value;
+        this.serverFilteredProducts = null;
+        this.render();
+        void this.syncProductsFromServer('products');
+        return;
+      }
+
+      if (tgt.id === 'op-prod-brand') {
+        this.productBrandFilter = (tgt as HTMLSelectElement).value;
+        this.serverFilteredProducts = null;
+        this.render();
+        void this.syncProductsFromServer('products');
+        return;
+      }
+
+      if (tgt.id === 'op-prod-stock') {
+        this.productStockFilter = ((tgt as HTMLSelectElement).value as typeof this.productStockFilter) || 'all';
+        this.serverFilteredProducts = null;
+        this.render();
+        void this.syncProductsFromServer('products');
+        return;
+      }
+
+      if (tgt.id === 'op-prod-pub') {
+        this.productPubFilter = ((tgt as HTMLSelectElement).value as typeof this.productPubFilter) || 'all';
+        this.showArchivedProducts = this.productPubFilter === 'archived';
+        this.serverFilteredProducts = null;
+        this.render();
+        void this.syncProductsFromServer('products');
+        return;
+      }
+
+      if (tgt.id === 'op-prod-sort') {
+        this.productSort = ((tgt as HTMLSelectElement).value as typeof this.productSort) || 'newest';
+        this.serverFilteredProducts = null;
+        this.render();
+        void this.syncProductsFromServer('products');
+        return;
+      }
+
+      if (tgt.id === 'op-inv-cat') {
+        this.inventoryCategoryFilter = (tgt as HTMLSelectElement).value;
+        this.render();
+        return;
+      }
+
+      if (tgt.id === 'op-inv-brand') {
+        this.inventoryBrandFilter = (tgt as HTMLSelectElement).value;
+        this.render();
+        return;
+      }
+
+      if (tgt.id === 'op-inv-stock') {
+        this.inventoryFilter = ((tgt as HTMLSelectElement).value as typeof this.inventoryFilter) || 'all';
+        this.render();
+        return;
+      }
+
+      if (tgt.id === 'op-inv-sort') {
+        this.inventorySort = ((tgt as HTMLSelectElement).value as typeof this.inventorySort) || 'newest';
         this.render();
         return;
       }
 
       if (tgt.id === 'op-show-archived' && tgt instanceof HTMLInputElement) {
         this.showArchivedProducts = tgt.checked;
+        this.productPubFilter = tgt.checked ? 'archived' : 'all';
+        this.serverFilteredProducts = null;
         this.render();
+        void this.syncProductsFromServer('products');
         return;
       }
 
@@ -1603,37 +2198,141 @@ export class OwnerPortal {
 
       if (tgt.id === 'op-exp-file-input' && tgt instanceof HTMLInputElement && tgt.files?.length) {
         try {
-          const [url] = await this.uploadDeviceImages(tgt.files);
-          this.expenseReceiptUrl = url || '';
-          this.onToast(t('common.save'));
+          const [url] = await this.uploadDeviceImages(tgt.files, 'expense');
+          if (url) await this.applyUploadedUrlsToTarget([url], 'expense');
         } catch (err) {
           this.onToast(err instanceof Error ? translateApiError(err.message) : t('portal.requestFailed', { status: 'Upload' }));
         }
+        tgt.value = '';
         return;
       }
 
-      if (tgt.id === 'op-image-file-input' && tgt instanceof HTMLInputElement && tgt.files?.length) {
-        try {
-          const urls = await this.uploadDeviceImages(tgt.files);
-          for (const url of urls) {
-            this.editingImages.push({ url, colorName: '' });
+      if (tgt instanceof HTMLInputElement && tgt.files?.length) {
+        if (tgt.id === 'op-prod-upload-library' || tgt.id === 'op-prod-upload-files') {
+          try {
+            const urls = await this.uploadDeviceImages(tgt.files, 'product');
+            await this.applyUploadedUrlsToTarget(urls, 'product');
+          } catch (err) {
+            this.onToast(err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Upload' }));
           }
-          this.render();
-          this.onToast(t('common.itemsCount', { count: urls.length }));
-        } catch (err) {
-          this.onToast(err instanceof Error ? translateApiError(err.message) : t('portal.requestFailed', { status: 'Upload' }));
+          tgt.value = '';
+          return;
         }
-        return;
+        if (tgt.id === 'op-prod-upload-camera') {
+          this.openCameraReview(tgt.files[0], 'product');
+          tgt.value = '';
+          return;
+        }
+        if (tgt.id === 'op-replace-img-input') {
+          const idx = this.replaceImageIdx;
+          if (idx !== null) {
+            try {
+              const urls = await this.uploadDeviceImages([tgt.files[0]], 'product-replace');
+              await this.applyUploadedUrlsToTarget(urls, 'product-replace', idx);
+            } catch (err) {
+              this.onToast(err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Upload' }));
+            }
+          }
+          tgt.value = '';
+          return;
+        }
+        if (tgt.id === 'op-model-upload-library' || tgt.id === 'op-model-upload-files') {
+          const pickedFile = tgt.files[0];
+          tgt.value = '';
+          try {
+            const urls = await this.uploadDeviceImages([pickedFile], 'model');
+            if (urls[0]) {
+              await this.handleRunwayModelImageUploaded(urls[0], pickedFile);
+            }
+          } catch (err) {
+            this.onToast(err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Upload' }));
+          }
+          return;
+        }
+        if (tgt.id === 'op-model-upload-camera') {
+          this.openCameraReview(tgt.files[0], 'model');
+          tgt.value = '';
+          return;
+        }
+        if (tgt.id === 'op-asset-upload-library' || tgt.id === 'op-asset-upload-files') {
+          try {
+            const urls = await this.uploadDeviceImages([tgt.files[0]], 'render-asset');
+            await this.applyUploadedUrlsToTarget(urls, 'render-asset');
+          } catch (err) {
+            this.onToast(err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Upload' }));
+          }
+          tgt.value = '';
+          return;
+        }
+        if (tgt.id === 'op-asset-upload-camera') {
+          this.openCameraReview(tgt.files[0], 'render-asset');
+          tgt.value = '';
+          return;
+        }
+        if (tgt.id === 'op-garment-upload-library' || tgt.id === 'op-garment-upload-files') {
+          try {
+            const urls = await this.uploadDeviceImages([tgt.files[0]], 'render-garment');
+            await this.applyUploadedUrlsToTarget(urls, 'render-garment');
+          } catch (err) {
+            this.onToast(err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Upload' }));
+          }
+          tgt.value = '';
+          return;
+        }
+        if (tgt.id === 'op-garment-upload-camera') {
+          this.openCameraReview(tgt.files[0], 'render-garment');
+          tgt.value = '';
+          return;
+        }
       }
 
-      if (tgt.id === 'op-model-file-input' && tgt instanceof HTMLInputElement && tgt.files?.length) {
-        try {
-          const [url] = await this.uploadDeviceImages(tgt.files);
-          const urlInput = document.getElementById('op-model-image-url') as HTMLInputElement | null;
-          if (urlInput && url) urlInput.value = url;
-          this.onToast(t('owner.savedModel'));
-        } catch (err) {
-          this.onToast(err instanceof Error ? translateApiError(err.message) : t('portal.requestFailed', { status: 'Upload' }));
+      if (tgt.id === 'op-ra-product' && tgt instanceof HTMLSelectElement) {
+        this.runwayDraft.productId = tgt.value;
+        this.runwayDraft.variantId = '';
+        const prod = this.products.find((p) => String(p.id) === tgt.value);
+        this.runwayDraft.secondaryUrl = prod?.primaryImageUrl || '';
+        this.runwayDraft.colorName = prod?.variants[0]?.colorName || '';
+        this.tryOnError = '';
+        this.tryOnLastPreview = null;
+        this.render();
+        return;
+      }
+      if (tgt.id === 'op-ra-model' && tgt instanceof HTMLSelectElement) {
+        this.runwayDraft.runwayModelId = tgt.value;
+        this.tryOnError = '';
+        this.tryOnLastPreview = null;
+        return;
+      }
+      if (tgt.id === 'op-ra-variant' && tgt instanceof HTMLSelectElement) {
+        this.runwayDraft.variantId = tgt.value;
+        const prod = this.products.find((p) => String(p.id) === this.runwayDraft.productId);
+        const v = prod?.variants.find((item) => String(item.id) === tgt.value);
+        if (v) {
+          this.runwayDraft.colorName = v.colorName;
+          const vImg =
+            prod?.images.find((im) => im.variantId === v.id) ||
+            prod?.images.find((im) => im.colorName.toLowerCase() === v.colorName.toLowerCase());
+          if (vImg?.url) this.runwayDraft.secondaryUrl = vImg.url;
+        }
+        this.render();
+        return;
+      }
+      if (tgt.id === 'op-ra-type' && tgt instanceof HTMLSelectElement) {
+        this.runwayDraft.assetType = tgt.value;
+        this.tryOnError = '';
+        this.render();
+        return;
+      }
+      if (tgt.id === 'op-ra-source-pick' && tgt instanceof HTMLSelectElement) {
+        if (tgt.value) {
+          this.runwayDraft.secondaryUrl = tgt.value;
+          const urlInp = document.getElementById('op-ra-secondary-url') as HTMLInputElement | null;
+          if (urlInp) urlInp.value = tgt.value;
+          if (this.runwayDraft.assetType === 'garment_flat') {
+            this.runwayDraft.assetUrl = tgt.value;
+            const assetInp = document.getElementById('op-ra-asset-url') as HTMLInputElement | null;
+            if (assetInp) assetInp.value = tgt.value;
+          }
         }
         return;
       }
@@ -1697,6 +2396,40 @@ export class OwnerPortal {
         return;
       }
 
+      const imgVarIdx = tgt.getAttribute('data-op-img-variant');
+      if (imgVarIdx !== null && tgt instanceof HTMLSelectElement) {
+        const idx = Number(imgVarIdx);
+        const im = this.editingImages[idx];
+        if (im) {
+          const val = tgt.value;
+          if (!val) {
+            im.variantId = null;
+            im.variantIndex = null;
+          } else if (val.startsWith('id:')) {
+            const vid = Number(val.slice(3));
+            im.variantId = vid;
+            im.variantIndex = null;
+            const foundV = this.editingVariants.find((v) => v.id === vid);
+            if (foundV && !im.colorName) im.colorName = foundV.colorName;
+          } else if (val.startsWith('idx:')) {
+            const vIdx = Number(val.slice(4));
+            im.variantId = null;
+            im.variantIndex = vIdx;
+            const foundV = this.editingVariants[vIdx];
+            if (foundV && !im.colorName) im.colorName = foundV.colorName;
+          }
+        }
+        return;
+      }
+
+      const pinProdModelId = tgt.getAttribute('data-op-pin-product');
+      if (pinProdModelId && tgt instanceof HTMLSelectElement) {
+        const mid = Number(pinProdModelId);
+        const cur = this.pinDraftByModel[mid] || { productId: '', posX: '50', posY: '45' };
+        this.pinDraftByModel[mid] = { ...cur, productId: tgt.value };
+        return;
+      }
+
       const orderStatusSel = tgt.closest('[data-op-order-status]') as HTMLSelectElement | null;
       if (orderStatusSel) {
         const orderId = Number(orderStatusSel.getAttribute('data-op-order-status'));
@@ -1720,16 +2453,22 @@ export class OwnerPortal {
 
     this.root.addEventListener('input', (e) => {
       const tgt = e.target;
-      if (!(tgt instanceof HTMLInputElement)) return;
+      if (!(tgt instanceof HTMLInputElement || tgt instanceof HTMLTextAreaElement)) return;
       if (tgt.id === 'op-prod-search') {
         this.productSearch = tgt.value;
-        const caret = tgt.selectionStart || 0;
-        this.render();
-        const nextInput = document.getElementById('op-prod-search') as HTMLInputElement | null;
-        if (nextInput) {
-          nextInput.focus();
-          nextInput.setSelectionRange(caret, caret);
-        }
+        this.serverFilteredProducts = null;
+        this.updateProductsResultsInPlace();
+        if (this.productSearchTimer !== null) window.clearTimeout(this.productSearchTimer);
+        this.productSearchTimer = window.setTimeout(() => {
+          void this.syncProductsFromServer('products');
+        }, 180);
+      } else if (tgt.id === 'op-inv-search') {
+        this.inventorySearch = tgt.value;
+        this.updateInventoryResultsInPlace();
+        if (this.inventorySearchTimer !== null) window.clearTimeout(this.inventorySearchTimer);
+        this.inventorySearchTimer = window.setTimeout(() => {
+          void this.syncProductsFromServer('inventory');
+        }, 180);
       } else if (tgt.id === 'op-sup-search') {
         this.supplierSearch = tgt.value;
         const caret = tgt.selectionStart || 0;
@@ -1739,6 +2478,24 @@ export class OwnerPortal {
           nextInput.focus();
           nextInput.setSelectionRange(caret, caret);
         }
+      } else if (tgt.form?.id === 'op-runway-model-form') {
+        if (tgt.name === 'name') this.modelDraft.name = tgt.value;
+        else if (tgt.name === 'subtitle') this.modelDraft.subtitle = tgt.value;
+        else if (tgt.name === 'description') this.modelDraft.description = tgt.value;
+        else if (tgt.name === 'imageUrl') this.modelDraft.imageUrl = tgt.value;
+      } else if (tgt.form?.id === 'op-render-asset-form') {
+        if (tgt.name === 'assetUrl') this.runwayDraft.assetUrl = tgt.value;
+        else if (tgt.name === 'secondaryUrl') this.runwayDraft.secondaryUrl = tgt.value;
+        else if (tgt.name === 'colorName') this.runwayDraft.colorName = tgt.value;
+        else if (tgt.name === 'caption') this.runwayDraft.caption = tgt.value;
+      } else if (tgt.hasAttribute('data-op-pin-x')) {
+        const mid = Number(tgt.getAttribute('data-op-pin-x'));
+        const cur = this.pinDraftByModel[mid] || { productId: '', posX: '50', posY: '45' };
+        this.pinDraftByModel[mid] = { ...cur, posX: tgt.value };
+      } else if (tgt.hasAttribute('data-op-pin-y')) {
+        const mid = Number(tgt.getAttribute('data-op-pin-y'));
+        const cur = this.pinDraftByModel[mid] || { productId: '', posX: '50', posY: '45' };
+        this.pinDraftByModel[mid] = { ...cur, posY: tgt.value };
       }
     });
 
@@ -1812,6 +2569,47 @@ export class OwnerPortal {
         return;
       }
 
+      if (tgt.closest('#op-prod-search-clear')) {
+        this.productSearch = '';
+        this.serverFilteredProducts = null;
+        this.render();
+        const inp = document.getElementById('op-prod-search') as HTMLInputElement | null;
+        inp?.focus();
+        void this.syncProductsFromServer('products');
+        return;
+      }
+
+      if (tgt.closest('#op-prod-reset-filters')) {
+        this.productSearch = '';
+        this.productCategoryFilter = 'all';
+        this.productBrandFilter = 'all';
+        this.productStockFilter = 'all';
+        this.productPubFilter = 'all';
+        this.showArchivedProducts = false;
+        this.productSort = 'newest';
+        this.serverFilteredProducts = null;
+        this.render();
+        return;
+      }
+
+      if (tgt.closest('#op-inv-search-clear')) {
+        this.inventorySearch = '';
+        this.render();
+        const inp = document.getElementById('op-inv-search') as HTMLInputElement | null;
+        inp?.focus();
+        return;
+      }
+
+      if (tgt.closest('#op-inv-reset-filters')) {
+        this.inventorySearch = '';
+        this.inventoryCategoryFilter = 'all';
+        this.inventoryBrandFilter = 'all';
+        this.inventoryFilter = 'all';
+        this.inventorySort = 'newest';
+        this.render();
+        return;
+      }
+
       // Product actions
       if (tgt.closest('#op-new-product')) {
         this.openProductEditor(null);
@@ -1855,13 +2653,102 @@ export class OwnerPortal {
         return;
       }
 
+      const pickUpload = tgt.closest('[data-op-pick-upload]');
+      if (pickUpload) {
+        const inputId = pickUpload.getAttribute('data-op-pick-upload') || '';
+        const inputEl = document.getElementById(inputId) as HTMLInputElement | null;
+        inputEl?.click();
+        return;
+      }
+
+      if (tgt.closest('#op-cam-cancel') && this.pendingCameraReview) {
+        this.closeCameraReview();
+        this.render();
+        return;
+      }
+
+      if (tgt.closest('#op-cam-retake') && this.pendingCameraReview) {
+        const target = this.pendingCameraReview.target;
+        this.closeCameraReview();
+        this.render();
+        const camId =
+          target === 'model'
+            ? 'op-model-upload-camera'
+            : target === 'render-asset'
+            ? 'op-asset-upload-camera'
+            : target === 'render-garment'
+            ? 'op-garment-upload-camera'
+            : 'op-prod-upload-camera';
+        const camInput = document.getElementById(camId) as HTMLInputElement | null;
+        camInput?.click();
+        return;
+      }
+
+      if (tgt.closest('#op-cam-accept') && this.pendingCameraReview) {
+        const { file, target, replaceIdx } = this.pendingCameraReview;
+        this.closeCameraReview();
+        this.render();
+        try {
+          const urls = await this.uploadDeviceImages([file], target);
+          if (target === 'model' && urls[0]) {
+            await this.handleRunwayModelImageUploaded(urls[0], file);
+          } else {
+            await this.applyUploadedUrlsToTarget(urls, target, replaceIdx);
+          }
+        } catch (err) {
+          this.onToast(err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Upload' }));
+        }
+        return;
+      }
+
       if (tgt.closest('#op-add-img-url')) {
         const urlInput = document.getElementById('op-img-url-input') as HTMLInputElement | null;
         const url = urlInput?.value.trim() || '';
         if (url) {
-          this.editingImages.push({ url, colorName: '' });
+          const hadImages = this.editingImages.length > 0;
+          this.editingImages.push({ url, colorName: '', variantId: null, isPrimary: !hadImages });
           this.render();
         }
+        return;
+      }
+
+      const primaryImgBtn = tgt.closest('[data-op-primary-img]');
+      if (primaryImgBtn) {
+        const idx = Number(primaryImgBtn.getAttribute('data-op-primary-img'));
+        if (idx >= 0 && idx < this.editingImages.length) {
+          const [picked] = this.editingImages.splice(idx, 1);
+          this.editingImages.unshift(picked);
+          this.editingImages.forEach((im, i) => {
+            im.isPrimary = i === 0;
+          });
+          this.render();
+        }
+        return;
+      }
+
+      const moveImgBtn = tgt.closest('[data-op-move-img]');
+      if (moveImgBtn) {
+        const [idxStr, dirStr] = (moveImgBtn.getAttribute('data-op-move-img') || '').split(':');
+        const idx = Number(idxStr);
+        const dir = Number(dirStr);
+        const nextIdx = idx + dir;
+        if (idx >= 0 && nextIdx >= 0 && nextIdx < this.editingImages.length) {
+          const temp = this.editingImages[idx];
+          this.editingImages[idx] = this.editingImages[nextIdx];
+          this.editingImages[nextIdx] = temp;
+          this.editingImages.forEach((im, i) => {
+            im.isPrimary = i === 0;
+          });
+          this.render();
+        }
+        return;
+      }
+
+      const replaceImgBtn = tgt.closest('[data-op-replace-img]');
+      if (replaceImgBtn) {
+        this.replaceImageIdx = Number(replaceImgBtn.getAttribute('data-op-replace-img'));
+        const repInput = document.getElementById('op-replace-img-input') as HTMLInputElement | null;
+        repInput?.click();
         return;
       }
 
@@ -1869,6 +2756,9 @@ export class OwnerPortal {
       if (remImg) {
         const idx = Number(remImg.getAttribute('data-op-rem-img'));
         this.editingImages.splice(idx, 1);
+        this.editingImages.forEach((im, i) => {
+          im.isPrimary = i === 0;
+        });
         this.render();
         return;
       }
@@ -1905,15 +2795,66 @@ export class OwnerPortal {
       const delProdBtn = tgt.closest('[data-op-del-prod]');
       if (delProdBtn) {
         const pid = Number(delProdBtn.getAttribute('data-op-del-prod'));
-        const res = await this.ownerFetch(`/api/owner/products/${pid}`, { method: 'DELETE' });
-        const d = (await res.json().catch(() => ({}))) as { archived?: boolean; error?: string };
-        if (!res.ok) {
-          this.onToast(translateApiError(d.error));
-          return;
+        const found = this.products.find((p) => p.id === pid);
+        if (found) {
+          this.deletingProduct = found;
+          this.deletingProductBusy = false;
+          this.deleteConfirmError = '';
+          this.render();
         }
-        await this.loadAllOwnerData();
+        return;
+      }
+
+      if (tgt.closest('#op-del-cancel')) {
+        if (!this.deletingProductBusy) {
+          this.deletingProduct = null;
+          this.deleteConfirmError = '';
+          this.render();
+        }
+        return;
+      }
+
+      if (tgt.closest('#op-del-confirm') && this.deletingProduct && !this.deletingProductBusy) {
+        const targetProd = this.deletingProduct;
+        this.deletingProductBusy = true;
+        this.deleteConfirmError = '';
         this.render();
-        this.onToast(d.archived ? t('owner.archivedProduct') : t('owner.deletedProduct'));
+        try {
+          const res = await this.ownerFetch(`/api/owner/products/${targetProd.id}`, { method: 'DELETE' });
+          const d = (await res.json().catch(() => ({}))) as { archived?: boolean; error?: string };
+          if (!res.ok) {
+            this.deletingProductBusy = false;
+            this.deleteConfirmError = translateApiError(d.error) || d.error || t('portal.requestFailed', { status: res.status });
+            this.onToast(this.deleteConfirmError);
+            this.render();
+            return;
+          }
+          if (d.archived) {
+            this.products = this.products.map((p) =>
+              p.id === targetProd.id
+                ? { ...p, isArchived: true, publicationStatus: 'archived', isAvailable: false }
+                : p
+            );
+          } else {
+            this.products = this.products.filter((p) => p.id !== targetProd.id);
+          }
+          if (this.editingProduct?.id === targetProd.id) {
+            this.editingProduct = null;
+          }
+          this.serverFilteredProducts = null;
+          this.deletingProduct = null;
+          this.deletingProductBusy = false;
+          this.deleteConfirmError = '';
+          this.render();
+          this.onToast(d.archived ? t('owner.archivedProduct') : t('owner.deletedProduct'));
+          await this.loadAllOwnerData();
+          this.render();
+        } catch {
+          this.deletingProductBusy = false;
+          this.deleteConfirmError = t('portal.requestFailed', { status: 'Network' });
+          this.onToast(this.deleteConfirmError);
+          this.render();
+        }
         return;
       }
 
@@ -2265,6 +3206,75 @@ export class OwnerPortal {
         return;
       }
 
+      const delAssetBtn = tgt.closest('[data-op-del-asset]');
+      if (delAssetBtn) {
+        const assetId = Number(delAssetBtn.getAttribute('data-op-del-asset'));
+        const res = await this.ownerFetch(`/api/owner/runway/assets/${assetId}`, { method: 'DELETE' });
+        if (!res.ok) {
+          this.onToast(t('portal.requestFailed', { status: res.status }));
+          return;
+        }
+        await this.loadAllOwnerData();
+        this.render();
+        this.onToast(t('owner.deletedAsset'));
+        return;
+      }
+
+      if (tgt.closest('#op-generate-tryon')) {
+        const form = document.getElementById('op-render-asset-form') as HTMLFormElement | null;
+        if (!form) return;
+        const fd = new FormData(form);
+        const productId = Number(fd.get('productId'));
+        const runwayModelId = Number(fd.get('runwayModelId'));
+        const variantId = Number(fd.get('variantId')) || null;
+        const colorName = String(fd.get('colorName') || '');
+        const garmentImageUrl = String(fd.get('secondaryUrl') || this.runwayDraft.secondaryUrl || '');
+        const caption = String(fd.get('caption') || '');
+
+        this.tryOnGenerating = true;
+        this.tryOnError = '';
+        this.render();
+        try {
+          const res = await this.ownerFetch('/api/owner/runway/try-on', {
+            method: 'POST',
+            body: JSON.stringify({
+              productId,
+              runwayModelId,
+              variantId,
+              colorName,
+              garmentImageUrl,
+              caption,
+              saveAsset: false
+            })
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            previewUrl?: string;
+            garmentImageUrl?: string;
+            error?: string;
+          };
+          if (!res.ok || !data.previewUrl) {
+            this.tryOnError = data.error || t('portal.requestFailed', { status: res.status });
+            this.onToast(this.tryOnError);
+            return;
+          }
+          const selModel = this.runwayModels.find((m) => m.id === runwayModelId);
+          this.tryOnLastPreview = {
+            previewUrl: data.previewUrl,
+            garmentImageUrl: data.garmentImageUrl || garmentImageUrl,
+            modelImageUrl: selModel?.image640Url || ''
+          };
+          this.runwayDraft.assetUrl = data.previewUrl;
+          this.onToast(t('owner.tryOnPreviewReady'));
+        } catch (err) {
+          this.tryOnError = err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Network' });
+          this.onToast(this.tryOnError);
+        } finally {
+          this.tryOnGenerating = false;
+          this.render();
+        }
+        return;
+      }
+
       const pinFormSave = tgt.closest('[data-op-save-pins]');
       if (pinFormSave) {
         const modelId = Number(pinFormSave.getAttribute('data-op-save-pins'));
@@ -2272,30 +3282,353 @@ export class OwnerPortal {
         const posXInput = this.root.querySelector(`[data-op-pin-x="${modelId}"]`) as HTMLInputElement | null;
         const posYInput = this.root.querySelector(`[data-op-pin-y="${modelId}"]`) as HTMLInputElement | null;
 
+        const posXRaw = posXInput?.value || '50';
+        const posYRaw = posYInput?.value || '45';
+        const newProdId = Number(select?.value || 0);
+        this.pinDraftByModel[modelId] = {
+          productId: select?.value || '',
+          posX: posXRaw,
+          posY: posYRaw
+        };
+
+        if (!(newProdId > 0)) {
+          this.onToast(t('owner.selectPinProductFirst'));
+          return;
+        }
+
         const existingPins = this.runwayPins
           .filter((p) => p.runwayModelId === modelId)
           .map((p) => ({ productId: p.productId, posX: p.posX, posY: p.posY }));
 
-        const newProdId = Number(select?.value);
-        if (newProdId > 0) {
-          existingPins.push({
-            productId: newProdId,
-            posX: Number(posXInput?.value || 50),
-            posY: Number(posYInput?.value || 50)
-          });
-        }
+        const clampedX = Math.max(5, Math.min(95, Math.round(Number(posXRaw) || 50)));
+        const clampedY = Math.max(5, Math.min(95, Math.round(Number(posYRaw) || 45)));
+        const nextPins = [...existingPins, { productId: newProdId, posX: clampedX, posY: clampedY }];
 
-        const res = await this.ownerFetch(`/api/owner/runway/models/${modelId}/pins`, {
-          method: 'PUT',
-          body: JSON.stringify({ pins: existingPins })
-        });
-        if (!res.ok) {
-          this.onToast(t('portal.requestFailed', { status: res.status }));
+        this.publishPreviewError = '';
+        this.publishingPreviewBusy = false;
+        this.pendingPublishPreview = {
+          kind: 'pins',
+          modelId,
+          newProductId: newProdId,
+          posX: clampedX,
+          posY: clampedY,
+          pins: nextPins
+        };
+        this.render();
+        return;
+      }
+
+      if (tgt.closest('#op-preview-cancel')) {
+        if (!this.publishingPreviewBusy) {
+          this.pendingPublishPreview = null;
+          this.publishPreviewError = '';
+          this.render();
+        }
+        return;
+      }
+
+      if (tgt.closest('#op-preview-confirm') && this.pendingPublishPreview && !this.publishingPreviewBusy) {
+        const job = this.pendingPublishPreview;
+        this.publishingPreviewBusy = true;
+        this.publishPreviewError = '';
+        this.render();
+        try {
+          let res: Response;
+          let successMsg = '';
+          if (job.kind === 'model') {
+            res = await this.ownerFetch('/api/owner/runway/models', {
+              method: 'POST',
+              body: JSON.stringify({
+                name: job.name,
+                subtitle: job.subtitle,
+                description: job.description,
+                imageUrl: job.imageUrl,
+                originalImageUrl: job.originalImageUrl,
+                cutoutImageUrl: job.cutoutImageUrl,
+                activeImageMode: job.activeImageMode
+              })
+            });
+            successMsg = t('owner.savedModel');
+          } else if (job.kind === 'asset') {
+            res = await this.ownerFetch('/api/owner/runway/assets', {
+              method: 'POST',
+              body: JSON.stringify({
+                productId: job.productId,
+                runwayModelId: job.runwayModelId,
+                variantId: job.variantId,
+                colorName: job.colorName,
+                assetType: job.assetType,
+                assetUrl: job.assetUrl,
+                secondaryUrl: job.secondaryUrl,
+                caption: job.caption
+              })
+            });
+            successMsg = t('owner.savedAsset');
+          } else {
+            res = await this.ownerFetch(`/api/owner/runway/models/${job.modelId}/pins`, {
+              method: 'PUT',
+              body: JSON.stringify({ pins: job.pins })
+            });
+            successMsg = t('owner.pinSaved');
+          }
+
+          const d = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!res.ok) {
+            this.publishingPreviewBusy = false;
+            this.publishPreviewError =
+              translateApiError(d.error) || d.error || t('portal.requestFailed', { status: res.status });
+            this.onToast(this.publishPreviewError);
+            this.render();
+            return;
+          }
+
+          if (job.kind === 'model') {
+            this.modelDraft = {
+              name: '',
+              subtitle: '',
+              description: '',
+              imageUrl: '',
+              originalImageUrl: '',
+              cutoutImageUrl: '',
+              activeImageMode: 'original'
+            };
+          } else if (job.kind === 'asset') {
+            this.runwayDraft.assetUrl = '';
+            this.runwayDraft.caption = '';
+            this.tryOnLastPreview = null;
+          } else {
+            delete this.pinDraftByModel[job.modelId];
+          }
+
+          this.pendingPublishPreview = null;
+          this.publishingPreviewBusy = false;
+          this.publishPreviewError = '';
+          await this.loadAllOwnerData();
+          this.render();
+          this.onToast(successMsg);
+        } catch {
+          this.publishingPreviewBusy = false;
+          this.publishPreviewError = t('portal.requestFailed', { status: 'Network' });
+          this.onToast(this.publishPreviewError);
+          this.render();
+        }
+        return;
+      }
+
+      if (tgt.closest('#op-bg-stage-checker') && this.bgRemovalJob) {
+        this.bgRemovalJob.stageBg = 'checker';
+        this.render();
+        return;
+      }
+      if (tgt.closest('#op-bg-stage-white') && this.bgRemovalJob) {
+        this.bgRemovalJob.stageBg = 'white';
+        this.render();
+        return;
+      }
+      if (tgt.closest('#op-bg-stage-dark') && this.bgRemovalJob) {
+        this.bgRemovalJob.stageBg = 'dark';
+        this.render();
+        return;
+      }
+      if (tgt.closest('#op-bg-retry') && this.bgRemovalJob && !this.bgRemovalJob.savingDecision) {
+        const job = this.bgRemovalJob;
+        void this.startRunwayBgRemoval(job.targetModelId, job.originalUrl, job.sourceFile);
+        return;
+      }
+      if (tgt.closest('#op-bg-use-cutout') && this.bgRemovalJob && this.bgRemovalJob.status === 'ready' && !this.bgRemovalJob.savingDecision) {
+        const job = this.bgRemovalJob;
+        job.savingDecision = true;
+        this.render();
+        try {
+          const cutoutUrl = job.cutoutSavedUrl || (await this.uploadDataUrlToShopMedia(job.cutoutDataUrl));
+          if (job.targetModelId !== null) {
+            const res = await this.ownerFetch(`/api/owner/runway/models/${job.targetModelId}`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                cutoutImageUrl: cutoutUrl,
+                activeImageMode: 'cutout'
+              })
+            });
+            const d = (await res.json().catch(() => ({}))) as { model?: OwnerRunwayModel; error?: string };
+            if (!res.ok || !d.model) {
+              throw new Error(translateApiError(d.error) || d.error || t('portal.requestFailed', { status: res.status }));
+            }
+            this.runwayModels = this.runwayModels.map((m) => (m.id === d.model!.id ? d.model! : m));
+            this.bgRemovalJob = null;
+            this.render();
+            this.onToast(t('owner.bgSwitchedCutout'));
+          } else {
+            this.modelDraft.originalImageUrl = job.originalUrl;
+            this.modelDraft.cutoutImageUrl = cutoutUrl;
+            this.modelDraft.activeImageMode = 'cutout';
+            this.modelDraft.imageUrl = cutoutUrl;
+            this.bgRemovalJob = null;
+            this.render();
+            this.onToast(t('owner.bgApprovedCutout'));
+          }
+        } catch (err) {
+          if (this.bgRemovalJob === job) {
+            job.savingDecision = false;
+            job.errorMessage = err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Upload' });
+            this.render();
+            this.onToast(job.errorMessage);
+          }
+        }
+        return;
+      }
+      if ((tgt.closest('#op-bg-keep-original') || tgt.closest('#op-bg-close')) && this.bgRemovalJob && !this.bgRemovalJob.savingDecision) {
+        const job = this.bgRemovalJob;
+        if (job.abortController) {
+          job.abortController.abort();
+        }
+        if (job.targetModelId !== null) {
+          this.bgRemovalJob = null;
+          this.render();
           return;
         }
-        await this.loadAllOwnerData();
+        if (job.status === 'ready' && job.cutoutDataUrl && !job.cutoutSavedUrl) {
+          job.savingDecision = true;
+          this.render();
+          try {
+            const savedCutoutUrl = await this.uploadDataUrlToShopMedia(job.cutoutDataUrl);
+            this.modelDraft.cutoutImageUrl = savedCutoutUrl;
+          } catch {
+            // Even if secondary cutout upload fails, keep original image safely
+          }
+        }
+        this.modelDraft.originalImageUrl = job.originalUrl;
+        this.modelDraft.imageUrl = job.originalUrl;
+        this.modelDraft.activeImageMode = 'original';
+        this.bgRemovalJob = null;
         this.render();
-        this.onToast(t('owner.pinSaved'));
+        this.onToast(t('owner.bgApprovedOriginal'));
+        return;
+      }
+
+      if (tgt.closest('#op-model-reprocess-bg')) {
+        const urlEl = document.getElementById('op-model-image-url') as HTMLInputElement | null;
+        const srcUrl = this.modelDraft.originalImageUrl || urlEl?.value.trim() || this.modelDraft.imageUrl;
+        if (srcUrl) {
+          if (!this.modelDraft.originalImageUrl) this.modelDraft.originalImageUrl = srcUrl;
+          void this.startRunwayBgRemoval(null, srcUrl, null);
+        }
+        return;
+      }
+      if (tgt.closest('#op-model-draft-use-cutout') && this.modelDraft.cutoutImageUrl) {
+        this.modelDraft.activeImageMode = 'cutout';
+        this.modelDraft.imageUrl = this.modelDraft.cutoutImageUrl;
+        this.render();
+        return;
+      }
+      if (tgt.closest('#op-model-draft-use-orig') && this.modelDraft.originalImageUrl) {
+        this.modelDraft.activeImageMode = 'original';
+        this.modelDraft.imageUrl = this.modelDraft.originalImageUrl;
+        this.render();
+        return;
+      }
+
+      const toggleModelImgBtn = tgt.closest('[data-op-toggle-model-img]');
+      if (toggleModelImgBtn && this.togglingModelImageId === null) {
+        const mid = Number(toggleModelImgBtn.getAttribute('data-op-toggle-model-img'));
+        const mode = toggleModelImgBtn.getAttribute('data-mode') === 'cutout' ? 'cutout' : 'original';
+        if (mid) {
+          this.togglingModelImageId = mid;
+          this.render();
+          try {
+            const res = await this.ownerFetch(`/api/owner/runway/models/${mid}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ activeImageMode: mode })
+            });
+            const d = (await res.json().catch(() => ({}))) as { model?: OwnerRunwayModel; error?: string };
+            if (!res.ok || !d.model) {
+              throw new Error(translateApiError(d.error) || d.error || t('portal.requestFailed', { status: res.status }));
+            }
+            this.runwayModels = this.runwayModels.map((m) => (m.id === d.model!.id ? d.model! : m));
+            this.onToast(mode === 'cutout' ? t('owner.bgSwitchedCutout') : t('owner.bgSwitchedOriginal'));
+          } catch (err) {
+            this.onToast(err instanceof Error ? err.message : t('portal.requestFailed', { status: 'Update' }));
+          } finally {
+            this.togglingModelImageId = null;
+            this.render();
+          }
+        }
+        return;
+      }
+
+      const runExistingBgBtn = tgt.closest('[data-op-run-model-bg]');
+      if (runExistingBgBtn) {
+        const mid = Number(runExistingBgBtn.getAttribute('data-op-run-model-bg'));
+        const found = this.runwayModels.find((m) => m.id === mid);
+        if (found) {
+          const origUrl = found.originalImageUrl || found.image1080Url || found.image640Url;
+          if (origUrl) {
+            void this.startRunwayBgRemoval(found.id, origUrl, null);
+          }
+        }
+        return;
+      }
+
+      const delModelBtn = tgt.closest('[data-op-del-model]');
+      if (delModelBtn) {
+        const mid = Number(delModelBtn.getAttribute('data-op-del-model'));
+        const found = this.runwayModels.find((m) => m.id === mid);
+        if (found) {
+          this.deletingRunwayModel = found;
+          this.deletingModelBusy = false;
+          this.deleteModelError = '';
+          this.render();
+        }
+        return;
+      }
+
+      if (tgt.closest('#op-del-model-cancel')) {
+        if (!this.deletingModelBusy) {
+          this.deletingRunwayModel = null;
+          this.deleteModelError = '';
+          this.render();
+        }
+        return;
+      }
+
+      if (tgt.closest('#op-del-model-confirm') && this.deletingRunwayModel && !this.deletingModelBusy) {
+        const targetModel = this.deletingRunwayModel;
+        this.deletingModelBusy = true;
+        this.deleteModelError = '';
+        this.render();
+        try {
+          const res = await this.ownerFetch(`/api/owner/runway/models/${targetModel.id}`, {
+            method: 'DELETE'
+          });
+          const d = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!res.ok) {
+            this.deletingModelBusy = false;
+            this.deleteModelError =
+              translateApiError(d.error) || d.error || t('portal.requestFailed', { status: res.status });
+            this.onToast(this.deleteModelError);
+            this.render();
+            return;
+          }
+          this.runwayModels = this.runwayModels.filter((m) => m.id !== targetModel.id);
+          this.runwayPins = this.runwayPins.filter((p) => p.runwayModelId !== targetModel.id);
+          this.renderAssets = this.renderAssets.filter((a) => a.runwayModelId !== targetModel.id);
+          if (this.runwayDraft.runwayModelId === String(targetModel.id)) {
+            this.runwayDraft.runwayModelId = this.runwayModels[0] ? String(this.runwayModels[0].id) : '';
+          }
+          delete this.pinDraftByModel[targetModel.id];
+          this.deletingRunwayModel = null;
+          this.deletingModelBusy = false;
+          this.deleteModelError = '';
+          this.render();
+          this.onToast(t('owner.deletedModel'));
+          await this.loadAllOwnerData();
+          this.render();
+        } catch {
+          this.deletingModelBusy = false;
+          this.deleteModelError = t('portal.requestFailed', { status: 'Network' });
+          this.onToast(this.deleteModelError);
+          this.render();
+        }
+        return;
       }
     });
   }
@@ -2556,41 +3889,204 @@ export class OwnerPortal {
     `;
   }
 
-  private renderProducts(): string {
-    const q = this.productSearch.trim().toLowerCase();
+  private getProductBrands(): string[] {
+    const set = new Set<string>(this.serverBrands);
+    for (const p of this.products) {
+      if (p.brandLabel?.trim()) set.add(p.brandLabel.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }
+
+  private matchesProductQuery(p: OwnerProduct, rawQuery: string): boolean {
+    const q = normalizePortalSearchText(rawQuery);
+    if (!q) return true;
+    const catEn = getLocalizedCategoryLabel(p.categorySlug, p.categorySlug, 'en');
+    const catAr = getLocalizedCategoryLabel(p.categorySlug, p.categorySlug, 'ar');
+    const catKu = getLocalizedCategoryLabel(p.categorySlug, p.categorySlug, 'ku');
+    const haystack = [
+      p.name,
+      p.nameAr || '',
+      p.nameKu || '',
+      p.sku,
+      p.barcode || '',
+      p.brandLabel || '',
+      p.categorySlug,
+      p.subCategory,
+      catEn,
+      catAr,
+      catKu,
+      p.slug,
+      String(p.id),
+      `#${p.id}`,
+      ...p.variants.flatMap((v) => [v.variantSku || '', v.barcode || ''])
+    ]
+      .map(normalizePortalSearchText)
+      .join(' ');
+    return haystack.includes(q);
+  }
+
+  private getFilteredSortedProducts(sourceList?: OwnerProduct[]): OwnerProduct[] {
     const lang = getLang();
-    const cur = this.shop?.currency || 'IQD';
-    const filtered = this.products.filter((p) => {
-      if (!this.showArchivedProducts && p.isArchived) return false;
-      if (this.productCategoryFilter !== 'all' && p.categorySlug !== this.productCategoryFilter) {
+    const list = sourceList || this.serverFilteredProducts || this.products;
+    const filtered = list.filter((p) => {
+      if (this.productPubFilter === 'published' && (p.isArchived || p.publicationStatus !== 'published')) return false;
+      if (this.productPubFilter === 'unpublished' && (p.isArchived || p.publicationStatus === 'published')) return false;
+      if (this.productPubFilter === 'archived' && !p.isArchived && p.publicationStatus !== 'archived') return false;
+      if (this.productPubFilter === 'all' && p.isArchived) return false;
+
+      if (this.productCategoryFilter !== 'all' && p.categorySlug !== this.productCategoryFilter) return false;
+      if (
+        this.productBrandFilter !== 'all' &&
+        (p.brandLabel || '').trim().toLowerCase() !== this.productBrandFilter.toLowerCase()
+      ) {
         return false;
       }
-      if (!q) return true;
-      const loc = getLocalizedProduct({ ...p, id: p.slug }, lang);
-      return (
-        p.name.toLowerCase().includes(q) ||
-        (p.nameAr || '').toLowerCase().includes(q) ||
-        (p.nameKu || '').toLowerCase().includes(q) ||
-        loc.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.barcode || '').toLowerCase().includes(q) ||
-        (p.brandLabel || '').toLowerCase().includes(q) ||
-        p.subCategory.toLowerCase().includes(q)
-      );
+
+      const hasLowVariant = p.variants.some((v) => {
+        const minLvl = Math.max(1, v.minStockLevel || p.minStockLevel || 3);
+        return v.isAvailable && v.stockQty > 0 && v.stockQty <= minLvl;
+      });
+      if (this.productStockFilter === 'in_stock' && (p.isArchived || !p.isAvailable || p.totalStock <= 0)) return false;
+      if (this.productStockFilter === 'low_stock' && (p.isArchived || !hasLowVariant)) return false;
+      if (this.productStockFilter === 'out_of_stock' && (p.isArchived || (p.totalStock > 0 && p.isAvailable))) {
+        return false;
+      }
+
+      return this.matchesProductQuery(p, this.productSearch);
     });
 
+    const getName = (p: OwnerProduct) => getLocalizedProduct({ ...p, id: p.slug }, lang).name;
+    const getCreatedTs = (p: OwnerProduct) => (p.createdAt ? new Date(p.createdAt).getTime() : p.id);
+
+    return [...filtered].sort((a, b) => {
+      if (this.productSort === 'oldest') return getCreatedTs(a) - getCreatedTs(b) || a.id - b.id;
+      if (this.productSort === 'name_asc') return getName(a).localeCompare(getName(b));
+      if (this.productSort === 'price_desc') return b.sellingPrice - a.sellingPrice || b.id - a.id;
+      if (this.productSort === 'price_asc') return a.sellingPrice - b.sellingPrice || a.id - b.id;
+      if (this.productSort === 'stock_desc') return b.totalStock - a.totalStock || b.id - a.id;
+      if (this.productSort === 'stock_asc') return a.totalStock - b.totalStock || a.id - b.id;
+      return getCreatedTs(b) - getCreatedTs(a) || b.id - a.id;
+    });
+  }
+
+  private renderProductCardsMarkup(filtered: OwnerProduct[]): string {
+    const lang = getLang();
+    const cur = this.shop?.currency || 'IQD';
     const getPubLabel = (p: OwnerProduct) => {
       if (p.isArchived || p.publicationStatus === 'archived') return t('owner.statusArchived');
       if (!p.isAvailable) return t('common.outOfStock');
-      if (p.publicationStatus === 'draft') return t('owner.statusDraft');
+      if (p.publicationStatus === 'draft') return t('owner.statusUnpublished');
       return t('owner.statusPublished');
     };
+
+    if (filtered.length === 0) {
+      return `
+        <div class="pr-empty-box">
+          <p>${escapeHtml(t('owner.noProductsFound'))}</p>
+          <button type="button" class="pr-btn pr-btn--sec" id="op-prod-reset-filters">${escapeHtml(t('owner.resetFilters'))}</button>
+        </div>
+      `;
+    }
+
+    return filtered
+      .map((p) => {
+        const loc = getLocalizedProduct({ ...p, id: p.slug }, lang);
+        const catName = getLocalizedCategoryLabel(p.categorySlug, p.categorySlug, lang);
+        return `
+          <article class="pr-prod-card">
+            <img src="${escapeHtml(p.primaryImageUrl)}" alt="${escapeHtml(loc.name)}" loading="lazy">
+            <div class="pr-prod-body">
+              <div class="pr-prod-top">
+                <span class="pr-meta"><span class="ltr-num">${escapeHtml(p.sku)}</span> · ${escapeHtml(catName)}</span>
+                <span class="pr-status pr-status--${p.publicationStatus === 'published' && p.isAvailable && !p.isArchived ? 'active' : 'muted'}">${escapeHtml(
+                  getPubLabel(p)
+                )}</span>
+              </div>
+              <h3>${escapeHtml(loc.name)}</h3>
+              <p class="pr-sub">
+                ${p.brandLabel ? `${escapeHtml(p.brandLabel)} · ` : ''}
+                ${p.barcode ? `<span class="ltr-num">${escapeHtml(p.barcode)}</span>` : ''}
+                ${p.discountPercent ? ` · -${p.discountPercent}%` : ''}
+              </p>
+              <div class="pr-price-stats">
+                <span>${escapeHtml(t('owner.thSelling'))}: <strong class="pr-num">${fmtMoney(p.sellingPrice, cur)}</strong></span>
+                <span>${escapeHtml(t('owner.thWholesale'))}: <strong class="pr-num">${p.wholesaleCost !== null ? fmtMoney(p.wholesaleCost, cur) : '—'}</strong></span>
+                <span>${escapeHtml(t('owner.bucketAvailable'))}: <strong class="pr-num">${p.totalStock}</strong></span>
+                <span>${escapeHtml(t('owner.bucketOnHand'))}: <strong class="pr-num">${p.physicalStock ?? p.totalStock}</strong></span>
+              </div>
+              <div class="pr-card-actions">
+                <button type="button" class="pr-btn pr-btn--sec" data-op-edit-prod="${p.id}">${escapeHtml(t('common.edit'))}</button>
+                <button type="button" class="pr-btn pr-btn--danger-outline pr-btn--icon-txt" data-op-del-prod="${p.id}" aria-label="${escapeHtml(t('owner.deleteBtn'))}: ${escapeHtml(loc.name)}">${renderTrashIconSvg()}<span>${escapeHtml(t('owner.deleteBtn'))}</span></button>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  private updateProductsResultsInPlace() {
+    const listEl = document.getElementById('op-prod-list');
+    const titleEl = document.getElementById('op-prod-title');
+    const clearEl = document.getElementById('op-prod-search-clear');
+    if (clearEl) {
+      clearEl.toggleAttribute('hidden', this.productSearch.length === 0);
+    }
+    const filtered = this.getFilteredSortedProducts(this.products);
+    if (titleEl) {
+      titleEl.textContent = t('owner.productsTitle', { count: filtered.length });
+    }
+    if (listEl) {
+      listEl.innerHTML = this.renderProductCardsMarkup(filtered);
+    }
+  }
+
+  private async syncProductsFromServer(targetView: 'products' | 'inventory') {
+    try {
+      const qs = new URLSearchParams();
+      if (targetView === 'products') {
+        if (this.productSearch.trim()) qs.set('q', this.productSearch.trim());
+        qs.set('category', this.productCategoryFilter);
+        qs.set('brand', this.productBrandFilter);
+        qs.set('stockStatus', this.productStockFilter);
+        qs.set('pubStatus', this.productPubFilter);
+        qs.set('sort', this.productSort);
+      } else {
+        if (this.inventorySearch.trim()) qs.set('q', this.inventorySearch.trim());
+        qs.set('category', this.inventoryCategoryFilter);
+        qs.set('brand', this.inventoryBrandFilter);
+        qs.set('pubStatus', 'all');
+        qs.set('sort', this.inventorySort);
+      }
+      qs.set('lang', getLang());
+      const res = await this.ownerFetch(`/api/owner/products?${qs.toString()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const d = (await res.json()) as { brands?: string[]; products: OwnerProduct[] };
+      if (d.brands) this.serverBrands = d.brands;
+      if (targetView === 'products' && this.activeTab === 'products') {
+        this.serverFilteredProducts = d.products || [];
+        const listEl = document.getElementById('op-prod-list');
+        const titleEl = document.getElementById('op-prod-title');
+        if (titleEl) titleEl.textContent = t('owner.productsTitle', { count: this.serverFilteredProducts.length });
+        if (listEl) listEl.innerHTML = this.renderProductCardsMarkup(this.serverFilteredProducts);
+      } else if (targetView === 'inventory' && this.activeTab === 'inventory') {
+        this.updateInventoryResultsInPlace(d.products);
+      }
+    } catch {
+      // Keep client-side filtered view intact if network hiccups
+    }
+  }
+
+  private renderProducts(): string {
+    const filtered = this.getFilteredSortedProducts();
+    const lang = getLang();
+    const brands = this.getProductBrands();
 
     return `
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>${escapeHtml(t('owner.productsTitle', { count: filtered.length }))}</h2>
+            <h2 id="op-prod-title">${escapeHtml(t('owner.productsTitle', { count: filtered.length }))}</h2>
             <p>${escapeHtml(t('owner.productsSub'))}</p>
           </div>
           <div class="pr-top-actions">
@@ -2603,61 +4099,61 @@ export class OwnerPortal {
           </div>
         </div>
 
-        <div class="pr-toolbar">
-          <input id="op-prod-search" class="pr-input" type="search" value="${escapeHtml(this.productSearch)}" placeholder="${escapeHtml(t('owner.searchProductsPlaceholder'))}">
-          <select id="op-prod-cat" class="pr-select">
-            <option value="all"${this.productCategoryFilter === 'all' ? ' selected' : ''}>${escapeHtml(t('owner.allCategories'))}</option>
-            ${this.categories
-              .map(
-                (c) =>
-                  `<option value="${escapeHtml(c.slug)}"${this.productCategoryFilter === c.slug ? ' selected' : ''}>${escapeHtml(getLocalizedCategoryLabel(c.slug, c.label, lang))}</option>`
-              )
-              .join('')}
-          </select>
-          <label class="pr-check-sm">
-            <input id="op-show-archived" type="checkbox"${this.showArchivedProducts ? ' checked' : ''}>
-            <span>${escapeHtml(t('owner.statusArchived'))}</span>
-          </label>
+        <div class="pr-search-panel">
+          <div class="pr-search-wrap">
+            <input id="op-prod-search" class="pr-input" type="search" value="${escapeHtml(this.productSearch)}" placeholder="${escapeHtml(t('owner.searchProductsPlaceholder'))}" autocomplete="off">
+            <button type="button" class="pr-search-clear" id="op-prod-search-clear" aria-label="${escapeHtml(t('owner.clearSearch'))}"${this.productSearch ? '' : ' hidden'}>×</button>
+          </div>
+
+          <div class="pr-filter-controls">
+            <select id="op-prod-cat" class="pr-select" aria-label="${escapeHtml(t('owner.thCategory'))}">
+              <option value="all"${this.productCategoryFilter === 'all' ? ' selected' : ''}>${escapeHtml(t('owner.allCategories'))}</option>
+              ${this.categories
+                .map(
+                  (c) =>
+                    `<option value="${escapeHtml(c.slug)}"${this.productCategoryFilter === c.slug ? ' selected' : ''}>${escapeHtml(getLocalizedCategoryLabel(c.slug, c.label, lang))}</option>`
+                )
+                .join('')}
+            </select>
+
+            <select id="op-prod-brand" class="pr-select" aria-label="${escapeHtml(t('owner.fieldBrand'))}">
+              <option value="all"${this.productBrandFilter === 'all' ? ' selected' : ''}>${escapeHtml(t('owner.allBrands'))}</option>
+              ${brands
+                .map(
+                  (b) =>
+                    `<option value="${escapeHtml(b)}"${this.productBrandFilter.toLowerCase() === b.toLowerCase() ? ' selected' : ''}>${escapeHtml(b)}</option>`
+                )
+                .join('')}
+            </select>
+
+            <select id="op-prod-stock" class="pr-select" aria-label="${escapeHtml(t('owner.thStock'))}">
+              <option value="all"${this.productStockFilter === 'all' ? ' selected' : ''}>${escapeHtml(t('owner.allStockLevels'))}</option>
+              <option value="in_stock"${this.productStockFilter === 'in_stock' ? ' selected' : ''}>${escapeHtml(t('owner.stockInStock'))}</option>
+              <option value="low_stock"${this.productStockFilter === 'low_stock' ? ' selected' : ''}>${escapeHtml(t('owner.stockLow'))}</option>
+              <option value="out_of_stock"${this.productStockFilter === 'out_of_stock' ? ' selected' : ''}>${escapeHtml(t('owner.stockOut'))}</option>
+            </select>
+
+            <select id="op-prod-pub" class="pr-select" aria-label="${escapeHtml(t('owner.thStatus'))}">
+              <option value="all"${this.productPubFilter === 'all' ? ' selected' : ''}>${escapeHtml(t('owner.pubAllActive'))}</option>
+              <option value="published"${this.productPubFilter === 'published' ? ' selected' : ''}>${escapeHtml(t('owner.statusPublished'))}</option>
+              <option value="unpublished"${this.productPubFilter === 'unpublished' ? ' selected' : ''}>${escapeHtml(t('owner.statusUnpublished'))}</option>
+              <option value="archived"${this.productPubFilter === 'archived' ? ' selected' : ''}>${escapeHtml(t('owner.statusArchived'))}</option>
+            </select>
+
+            <select id="op-prod-sort" class="pr-select" aria-label="${escapeHtml(t('owner.sortLabel'))}">
+              <option value="newest"${this.productSort === 'newest' ? ' selected' : ''}>${escapeHtml(t('owner.sortNewest'))}</option>
+              <option value="oldest"${this.productSort === 'oldest' ? ' selected' : ''}>${escapeHtml(t('owner.sortOldest'))}</option>
+              <option value="name_asc"${this.productSort === 'name_asc' ? ' selected' : ''}>${escapeHtml(t('owner.sortName'))}</option>
+              <option value="price_desc"${this.productSort === 'price_desc' ? ' selected' : ''}>${escapeHtml(t('owner.sortPriceHigh'))}</option>
+              <option value="price_asc"${this.productSort === 'price_asc' ? ' selected' : ''}>${escapeHtml(t('owner.sortPriceLow'))}</option>
+              <option value="stock_desc"${this.productSort === 'stock_desc' ? ' selected' : ''}>${escapeHtml(t('owner.sortStockHigh'))}</option>
+              <option value="stock_asc"${this.productSort === 'stock_asc' ? ' selected' : ''}>${escapeHtml(t('owner.sortStockLow'))}</option>
+            </select>
+          </div>
         </div>
 
-        <div class="pr-prod-list">
-          ${filtered.length === 0
-            ? `<p class="pr-muted">${escapeHtml(t('owner.noProductsFound'))}</p>`
-            : filtered
-                .map((p) => {
-                  const loc = getLocalizedProduct({ ...p, id: p.slug }, lang);
-                  const catName = getLocalizedCategoryLabel(p.categorySlug, p.categorySlug, lang);
-                  return `
-            <article class="pr-prod-card">
-              <img src="${escapeHtml(p.primaryImageUrl)}" alt="${escapeHtml(loc.name)}" loading="lazy">
-              <div class="pr-prod-body">
-                <div class="pr-prod-top">
-                  <span class="pr-meta"><span class="ltr-num">${escapeHtml(p.sku)}</span> · ${escapeHtml(catName)}</span>
-                  <span class="pr-status pr-status--${p.publicationStatus === 'published' && p.isAvailable ? 'active' : 'muted'}">${escapeHtml(
-                    getPubLabel(p)
-                  )}</span>
-                </div>
-                <h3>${escapeHtml(loc.name)}</h3>
-                <p class="pr-sub">
-                  ${p.brandLabel ? `${escapeHtml(p.brandLabel)} · ` : ''}
-                  ${p.barcode ? `<span class="ltr-num">${escapeHtml(p.barcode)}</span>` : ''}
-                  ${p.discountPercent ? ` · -${p.discountPercent}%` : ''}
-                </p>
-                <div class="pr-price-stats">
-                  <span>${escapeHtml(t('owner.thSelling'))}: <strong class="pr-num">${fmtMoney(p.sellingPrice, cur)}</strong></span>
-                  <span>${escapeHtml(t('owner.thWholesale'))}: <strong class="pr-num">${p.wholesaleCost !== null ? fmtMoney(p.wholesaleCost, cur) : '—'}</strong></span>
-                  <span>${escapeHtml(t('owner.bucketAvailable'))}: <strong class="pr-num">${p.totalStock}</strong></span>
-                  <span>${escapeHtml(t('owner.bucketOnHand'))}: <strong class="pr-num">${p.physicalStock ?? p.totalStock}</strong></span>
-                </div>
-                <div class="pr-card-actions">
-                  <button type="button" class="pr-btn pr-btn--sec" data-op-edit-prod="${p.id}">${escapeHtml(t('common.edit'))}</button>
-                  <button type="button" class="pr-btn pr-btn--ghost" data-op-del-prod="${p.id}">${escapeHtml(t('owner.archiveBtn'))}</button>
-                </div>
-              </div>
-            </article>
-          `;
-                })
-                .join('')}
+        <div class="pr-prod-list" id="op-prod-list">
+          ${this.renderProductCardsMarkup(filtered)}
         </div>
       </section>
     `;
@@ -2796,26 +4292,61 @@ export class OwnerPortal {
             <div class="pr-subbox">
               <div class="pr-subbox-head">
                 <strong>${escapeHtml(t('owner.fieldPrimaryImg'))} (<span class="ltr-num">${this.editingImages.length}</span>)</strong>
-                <label class="pr-btn pr-btn--sec pr-upload-lbl">
-                  ${escapeHtml(t('common.add'))}
-                  <input id="op-image-file-input" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
-                </label>
+                <span class="pr-upload-hint">${escapeHtml(t('owner.uploadSupportedHint'))}</span>
               </div>
+              ${this.renderMobileUploadBar('op-prod-upload', true)}
+              <input id="op-replace-img-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+              ${
+                this.uploadProgress && this.uploadProgress.target === 'product'
+                  ? `<div class="pr-upload-progress">
+                      <span>${escapeHtml(t('owner.uploadingProgress', { current: this.uploadProgress.current, total: this.uploadProgress.total }))}</span>
+                      <div class="pr-upload-progress-bar"><div class="pr-upload-progress-fill" style="width:${Math.round((this.uploadProgress.current / this.uploadProgress.total) * 100)}%"></div></div>
+                    </div>`
+                  : ''
+              }
+              ${this.uploadError ? `<p class="pr-error" role="alert">${escapeHtml(this.uploadError)}</p>` : ''}
               <div class="pr-inline-add">
                 <input id="op-img-url-input" class="pr-input" type="url" placeholder="https://..." dir="ltr">
                 <button type="button" class="pr-btn pr-btn--sec" id="op-add-img-url">${escapeHtml(t('common.add'))}</button>
               </div>
-              <div class="pr-img-strip">
+              <div class="pr-img-strip pr-img-strip--enhanced">
                 ${this.editingImages
-                  .map(
-                    (im, idx) => `
-                  <div class="pr-img-chip">
-                    <img src="${escapeHtml(im.url)}" alt="">
-                    <input type="text" data-op-img-color="${idx}" value="${escapeHtml(im.colorName)}" placeholder="${escapeHtml(t('owner.colorPlaceholder'))}">
-                    <button type="button" data-op-rem-img="${idx}" aria-label="${escapeHtml(t('common.delete'))}">×</button>
+                  .map((im, idx) => {
+                    const isMain = idx === 0 || Boolean(im.isPrimary);
+                    const varOptions = this.editingVariants
+                      .map((v, vIdx) => {
+                        const val = v.id ? `id:${v.id}` : `idx:${vIdx}`;
+                        const selected =
+                          (im.variantId && v.id === im.variantId) ||
+                          (im.variantIndex !== null && im.variantIndex === vIdx)
+                            ? ' selected'
+                            : '';
+                        return `<option value="${val}"${selected}>${escapeHtml(v.sizeLabel)} · ${escapeHtml(v.colorName)}</option>`;
+                      })
+                      .join('');
+                    return `
+                  <div class="pr-img-chip pr-img-chip--card${isMain ? ' is-primary' : ''}">
+                    <div class="pr-img-thumb-wrap">
+                      <img src="${escapeHtml(im.url)}" alt="">
+                      ${isMain ? `<span class="pr-img-badge">${escapeHtml(t('owner.primaryImage'))}</span>` : ''}
+                      <button type="button" class="pr-img-del" data-op-rem-img="${idx}" aria-label="${escapeHtml(t('common.delete'))}">×</button>
+                    </div>
+                    <div class="pr-img-meta">
+                      <input type="text" data-op-img-color="${idx}" value="${escapeHtml(im.colorName)}" placeholder="${escapeHtml(t('owner.colorPlaceholder'))}">
+                      <select data-op-img-variant="${idx}" aria-label="${escapeHtml(t('owner.linkVariant'))}">
+                        <option value="">${escapeHtml(t('owner.noVariantLink'))}</option>
+                        ${varOptions}
+                      </select>
+                      <div class="pr-img-tools">
+                        <button type="button" class="pr-mini-btn${isMain ? ' is-active' : ''}" data-op-primary-img="${idx}">${escapeHtml(t('owner.setPrimaryImage'))}</button>
+                        <button type="button" class="pr-mini-btn" data-op-move-img="${idx}:-1" title="${escapeHtml(t('owner.moveEarlier'))}"${idx === 0 ? ' disabled' : ''}>←</button>
+                        <button type="button" class="pr-mini-btn" data-op-move-img="${idx}:1" title="${escapeHtml(t('owner.moveLater'))}"${idx === this.editingImages.length - 1 ? ' disabled' : ''}>→</button>
+                        <button type="button" class="pr-mini-btn" data-op-replace-img="${idx}">${escapeHtml(t('owner.replaceImage'))}</button>
+                      </div>
+                    </div>
                   </div>
-                `
-                  )
+                `;
+                  })
                   .join('')}
               </div>
             </div>
@@ -2849,7 +4380,12 @@ export class OwnerPortal {
               </div>
             </div>
 
-            <div class="pr-modal-foot">
+            <div class="pr-modal-foot${isEdit && p.id ? ' pr-modal-foot--split' : ''}">
+              ${
+                isEdit && p.id
+                  ? `<button type="button" class="pr-btn pr-btn--danger-outline pr-btn--icon-txt" data-op-del-prod="${p.id}">${renderTrashIconSvg()}<span>${escapeHtml(t('owner.deleteBtn'))}</span></button>`
+                  : ''
+              }
               <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.saveProduct'))}</button>
             </div>
           </form>
@@ -2858,25 +4394,135 @@ export class OwnerPortal {
     `;
   }
 
-  private renderInventory(): string {
+  private getFilteredSortedInventoryRows(sourceProducts?: OwnerProduct[]): Array<{ product: OwnerProduct; variant: OwnerVariant }> {
     const lang = getLang();
-    const cur = this.shop?.currency || 'IQD';
+    const list = sourceProducts || this.products;
+    const q = normalizePortalSearchText(this.inventorySearch);
     const rows: Array<{ product: OwnerProduct; variant: OwnerVariant }> = [];
-    for (const p of this.products) {
+
+    for (const p of list) {
       if (p.isArchived) continue;
+      if (this.inventoryCategoryFilter !== 'all' && p.categorySlug !== this.inventoryCategoryFilter) continue;
+      if (
+        this.inventoryBrandFilter !== 'all' &&
+        (p.brandLabel || '').trim().toLowerCase() !== this.inventoryBrandFilter.toLowerCase()
+      ) {
+        continue;
+      }
+
+      const prodMatch = q ? this.matchesProductQuery(p, q) : true;
       for (const v of p.variants) {
         const minLvl = Math.max(1, v.minStockLevel || p.minStockLevel || 3);
+        if (this.inventoryFilter === 'in_stock' && (v.stockQty <= 0 || !v.isAvailable)) continue;
         if (this.inventoryFilter === 'out' && v.stockQty > 0 && v.isAvailable) continue;
         if (this.inventoryFilter === 'low' && (v.stockQty === 0 || v.stockQty > minLvl)) continue;
         if (this.inventoryFilter === 'incoming' && !(v.incomingQty && v.incomingQty > 0)) continue;
         if (this.inventoryFilter === 'damaged' && !(v.damagedQty && v.damagedQty > 0)) continue;
         if (this.inventoryFilter === 'inspect' && !(v.returnedInspectQty && v.returnedInspectQty > 0)) continue;
+
+        if (q && !prodMatch) {
+          const varHay = [
+            v.variantSku || '',
+            v.barcode || '',
+            v.sizeLabel,
+            v.colorName,
+            getLocalizedColorName(v.colorName, lang)
+          ]
+            .map(normalizePortalSearchText)
+            .join(' ');
+          if (!varHay.includes(q)) continue;
+        }
         rows.push({ product: p, variant: v });
       }
     }
 
+    const getName = (p: OwnerProduct) => getLocalizedProduct({ ...p, id: p.slug }, lang).name;
+    const getCreatedTs = (p: OwnerProduct) => (p.createdAt ? new Date(p.createdAt).getTime() : p.id);
+    const getPrice = (r: { product: OwnerProduct; variant: OwnerVariant }) => r.variant.sellingPrice ?? r.product.sellingPrice;
+
+    return rows.sort((a, b) => {
+      if (this.inventorySort === 'oldest') return getCreatedTs(a.product) - getCreatedTs(b.product) || a.product.id - b.product.id;
+      if (this.inventorySort === 'name_asc') return getName(a.product).localeCompare(getName(b.product));
+      if (this.inventorySort === 'price_desc') return getPrice(b) - getPrice(a) || b.product.id - a.product.id;
+      if (this.inventorySort === 'price_asc') return getPrice(a) - getPrice(b) || a.product.id - b.product.id;
+      if (this.inventorySort === 'stock_desc') return b.variant.stockQty - a.variant.stockQty;
+      if (this.inventorySort === 'stock_asc') return a.variant.stockQty - b.variant.stockQty;
+      return getCreatedTs(b.product) - getCreatedTs(a.product) || b.product.id - a.product.id;
+    });
+  }
+
+  private renderInventoryRowsMarkup(rows: Array<{ product: OwnerProduct; variant: OwnerVariant }>): string {
+    const lang = getLang();
+    const cur = this.shop?.currency || 'IQD';
+    if (rows.length === 0) {
+      return `
+        <div class="pr-empty-box">
+          <p>${escapeHtml(t('owner.noVariantsMatch'))}</p>
+          <button type="button" class="pr-btn pr-btn--sec" id="op-inv-reset-filters">${escapeHtml(t('owner.resetFilters'))}</button>
+        </div>
+      `;
+    }
+    return rows
+      .slice(0, 120)
+      .map(({ product, variant }) => {
+        const loc = getLocalizedProduct({ ...product, id: product.slug }, lang);
+        const sz = getLocalizedSizeLabel(variant.sizeLabel, lang);
+        const col = getLocalizedColorName(variant.colorName, lang);
+        return `
+          <div class="pr-inv-row">
+            <div class="pr-inv-info">
+              <strong>${escapeHtml(loc.name)}</strong>
+              <span><span class="ltr-num">${escapeHtml(variant.variantSku || product.sku)}</span> · ${escapeHtml(t('owner.thSize'))}: ${escapeHtml(sz)} · ${escapeHtml(col)}</span>
+              <div class="pr-bucket-row">
+                <span>${escapeHtml(t('owner.bucketOnHand'))}: <b class="ltr-num">${variant.onHandQty ?? variant.stockQty}</b></span>
+                <span>${escapeHtml(t('owner.bucketAvailable'))}: <b class="ltr-num">${variant.stockQty}</b></span>
+                <span>${escapeHtml(t('owner.bucketReserved'))}: <b class="ltr-num">${variant.reservedQty ?? 0}</b></span>
+                <span>${escapeHtml(t('owner.bucketIncoming'))}: <b class="ltr-num">${variant.incomingQty ?? 0}</b></span>
+                <span>${escapeHtml(t('owner.bucketDamaged'))}: <b class="ltr-num">${variant.damagedQty ?? 0}</b></span>
+                <span>${escapeHtml(t('owner.bucketReturned'))}: <b class="ltr-num">${variant.returnedInspectQty ?? 0}</b></span>
+                <span>WAC: <b class="pr-num">${fmtMoney(variant.avgCost ?? 0, cur)}</b></span>
+              </div>
+            </div>
+            <div class="pr-inv-controls">
+              <button type="button" class="pr-step-btn" data-op-var-id="${variant.id}" data-op-stock-cur="${variant.stockQty}" data-op-stock-delta="-1">−</button>
+              <input class="pr-qty-in" type="number" min="0" data-op-var-qty-input="${variant.id}" value="${variant.stockQty}">
+              <button type="button" class="pr-step-btn" data-op-var-id="${variant.id}" data-op-stock-cur="${variant.stockQty}" data-op-stock-delta="1">+</button>
+              <label class="pr-check-sm">
+                <input type="checkbox" data-op-var-avail-input="${variant.id}"${variant.isAvailable ? ' checked' : ''}>
+                <span>${escapeHtml(t('owner.thAvail'))}</span>
+              </label>
+              <button type="button" class="pr-btn pr-btn--sec" data-op-save-var="${variant.id}">${escapeHtml(t('common.save'))}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  private updateInventoryResultsInPlace(sourceProducts?: OwnerProduct[]) {
+    const listEl = document.getElementById('op-inv-list');
+    const titleEl = document.getElementById('op-inv-title');
+    const clearEl = document.getElementById('op-inv-search-clear');
+    if (clearEl) {
+      clearEl.toggleAttribute('hidden', this.inventorySearch.length === 0);
+    }
+    const rows = this.getFilteredSortedInventoryRows(sourceProducts);
+    if (titleEl) {
+      titleEl.textContent = t('owner.inventoryTitle', { count: rows.length });
+    }
+    if (listEl) {
+      listEl.innerHTML = this.renderInventoryRowsMarkup(rows);
+    }
+  }
+
+  private renderInventory(): string {
+    const lang = getLang();
+    const rows = this.getFilteredSortedInventoryRows();
+    const brands = this.getProductBrands();
+
     const filterBtns: Array<{ id: OwnerPortal['inventoryFilter']; label: string }> = [
       { id: 'all', label: t('owner.filterAll') },
+      { id: 'in_stock', label: t('owner.stockInStock') },
       { id: 'low', label: t('owner.filterLow') },
       { id: 'out', label: t('owner.filterOut') },
       { id: 'incoming', label: t('owner.bucketIncoming') },
@@ -2888,10 +4534,49 @@ export class OwnerPortal {
       <section class="pr-sec">
         <div class="pr-sec-head">
           <div>
-            <h2>${escapeHtml(t('owner.inventoryTitle', { count: rows.length }))}</h2>
+            <h2 id="op-inv-title">${escapeHtml(t('owner.inventoryTitle', { count: rows.length }))}</h2>
             <p>${escapeHtml(t('owner.inventorySub'))}</p>
           </div>
           <button type="button" class="pr-btn pr-btn--pri" id="op-open-move-modal">${escapeHtml(t('owner.invRecordMovement'))}</button>
+        </div>
+
+        <div class="pr-search-panel">
+          <div class="pr-search-wrap">
+            <input id="op-inv-search" class="pr-input" type="search" value="${escapeHtml(this.inventorySearch)}" placeholder="${escapeHtml(t('owner.searchProductsPlaceholder'))}" autocomplete="off">
+            <button type="button" class="pr-search-clear" id="op-inv-search-clear" aria-label="${escapeHtml(t('owner.clearSearch'))}"${this.inventorySearch ? '' : ' hidden'}>×</button>
+          </div>
+
+          <div class="pr-filter-controls">
+            <select id="op-inv-cat" class="pr-select" aria-label="${escapeHtml(t('owner.thCategory'))}">
+              <option value="all"${this.inventoryCategoryFilter === 'all' ? ' selected' : ''}>${escapeHtml(t('owner.allCategories'))}</option>
+              ${this.categories
+                .map(
+                  (c) =>
+                    `<option value="${escapeHtml(c.slug)}"${this.inventoryCategoryFilter === c.slug ? ' selected' : ''}>${escapeHtml(getLocalizedCategoryLabel(c.slug, c.label, lang))}</option>`
+                )
+                .join('')}
+            </select>
+
+            <select id="op-inv-brand" class="pr-select" aria-label="${escapeHtml(t('owner.fieldBrand'))}">
+              <option value="all"${this.inventoryBrandFilter === 'all' ? ' selected' : ''}>${escapeHtml(t('owner.allBrands'))}</option>
+              ${brands
+                .map(
+                  (b) =>
+                    `<option value="${escapeHtml(b)}"${this.inventoryBrandFilter.toLowerCase() === b.toLowerCase() ? ' selected' : ''}>${escapeHtml(b)}</option>`
+                )
+                .join('')}
+            </select>
+
+            <select id="op-inv-sort" class="pr-select" aria-label="${escapeHtml(t('owner.sortLabel'))}">
+              <option value="newest"${this.inventorySort === 'newest' ? ' selected' : ''}>${escapeHtml(t('owner.sortNewest'))}</option>
+              <option value="oldest"${this.inventorySort === 'oldest' ? ' selected' : ''}>${escapeHtml(t('owner.sortOldest'))}</option>
+              <option value="name_asc"${this.inventorySort === 'name_asc' ? ' selected' : ''}>${escapeHtml(t('owner.sortName'))}</option>
+              <option value="price_desc"${this.inventorySort === 'price_desc' ? ' selected' : ''}>${escapeHtml(t('owner.sortPriceHigh'))}</option>
+              <option value="price_asc"${this.inventorySort === 'price_asc' ? ' selected' : ''}>${escapeHtml(t('owner.sortPriceLow'))}</option>
+              <option value="stock_desc"${this.inventorySort === 'stock_desc' ? ' selected' : ''}>${escapeHtml(t('owner.sortStockHigh'))}</option>
+              <option value="stock_asc"${this.inventorySort === 'stock_asc' ? ' selected' : ''}>${escapeHtml(t('owner.sortStockLow'))}</option>
+            </select>
+          </div>
         </div>
 
         <div class="pr-filter-row">
@@ -2903,46 +4588,8 @@ export class OwnerPortal {
             .join('')}
         </div>
 
-        <div class="pr-inv-list">
-          ${
-            rows.length === 0
-              ? `<p class="pr-muted">${escapeHtml(t('owner.noVariantsMatch'))}</p>`
-              : rows
-                  .slice(0, 120)
-                  .map(({ product, variant }) => {
-                    const loc = getLocalizedProduct({ ...product, id: product.slug }, lang);
-                    const sz = getLocalizedSizeLabel(variant.sizeLabel, lang);
-                    const col = getLocalizedColorName(variant.colorName, lang);
-                    return `
-            <div class="pr-inv-row">
-              <div class="pr-inv-info">
-                <strong>${escapeHtml(loc.name)}</strong>
-                <span><span class="ltr-num">${escapeHtml(variant.variantSku || product.sku)}</span> · ${escapeHtml(t('owner.thSize'))}: ${escapeHtml(sz)} · ${escapeHtml(col)}</span>
-                <div class="pr-bucket-row">
-                  <span>${escapeHtml(t('owner.bucketOnHand'))}: <b class="ltr-num">${variant.onHandQty ?? variant.stockQty}</b></span>
-                  <span>${escapeHtml(t('owner.bucketAvailable'))}: <b class="ltr-num">${variant.stockQty}</b></span>
-                  <span>${escapeHtml(t('owner.bucketReserved'))}: <b class="ltr-num">${variant.reservedQty ?? 0}</b></span>
-                  <span>${escapeHtml(t('owner.bucketIncoming'))}: <b class="ltr-num">${variant.incomingQty ?? 0}</b></span>
-                  <span>${escapeHtml(t('owner.bucketDamaged'))}: <b class="ltr-num">${variant.damagedQty ?? 0}</b></span>
-                  <span>${escapeHtml(t('owner.bucketReturned'))}: <b class="ltr-num">${variant.returnedInspectQty ?? 0}</b></span>
-                  <span>WAC: <b class="pr-num">${fmtMoney(variant.avgCost ?? 0, cur)}</b></span>
-                </div>
-              </div>
-              <div class="pr-inv-controls">
-                <button type="button" class="pr-step-btn" data-op-var-id="${variant.id}" data-op-stock-cur="${variant.stockQty}" data-op-stock-delta="-1">−</button>
-                <input class="pr-qty-in" type="number" min="0" data-op-var-qty-input="${variant.id}" value="${variant.stockQty}">
-                <button type="button" class="pr-step-btn" data-op-var-id="${variant.id}" data-op-stock-cur="${variant.stockQty}" data-op-stock-delta="1">+</button>
-                <label class="pr-check-sm">
-                  <input type="checkbox" data-op-var-avail-input="${variant.id}"${variant.isAvailable ? ' checked' : ''}>
-                  <span>${escapeHtml(t('owner.thAvail'))}</span>
-                </label>
-                <button type="button" class="pr-btn pr-btn--sec" data-op-save-var="${variant.id}">${escapeHtml(t('common.save'))}</button>
-              </div>
-            </div>
-          `;
-                  })
-                  .join('')
-          }
+        <div class="pr-inv-list" id="op-inv-list">
+          ${this.renderInventoryRowsMarkup(rows)}
         </div>
 
         <div class="pr-panel-box">
@@ -4067,15 +5714,77 @@ export class OwnerPortal {
     `;
   }
 
+  private renderMobileUploadBar(prefix: string, multiple = true): string {
+    return `
+      <div class="pr-upload-actions">
+        <button type="button" class="pr-btn pr-btn--sec" data-op-pick-upload="${prefix}-library">${escapeHtml(t('owner.uploadPhotoLibrary'))}</button>
+        <button type="button" class="pr-btn pr-btn--sec" data-op-pick-upload="${prefix}-files">${escapeHtml(t('owner.uploadBrowseFiles'))}</button>
+        <button type="button" class="pr-btn pr-btn--sec" data-op-pick-upload="${prefix}-camera">${escapeHtml(t('owner.uploadTakePhoto'))}</button>
+        <input id="${prefix}-library" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/*"${multiple ? ' multiple' : ''} hidden>
+        <input id="${prefix}-files" type="file" accept=".jpg,.jpeg,.png,.webp,.heic,.heif,image/jpeg,image/png,image/webp,image/heic,image/heif"${multiple ? ' multiple' : ''} hidden>
+        <input id="${prefix}-camera" type="file" accept="image/*" capture="environment" hidden>
+      </div>
+    `;
+  }
+
+  private renderCameraReviewModal(): string {
+    if (!this.pendingCameraReview) return '';
+    return `
+      <div class="pr-modal-backdrop" id="op-camera-review-modal">
+        <div class="pr-modal pr-modal--sm">
+          <div class="pr-modal-head">
+            <h3>${escapeHtml(t('owner.cameraReviewTitle'))}</h3>
+            <button type="button" class="pr-btn pr-btn--ghost" id="op-cam-cancel">×</button>
+          </div>
+          <div class="pr-form">
+            <div class="pr-camera-preview-box">
+              <img src="${escapeHtml(this.pendingCameraReview.previewUrl)}" alt="">
+            </div>
+            <div class="pr-modal-foot">
+              <button type="button" class="pr-btn pr-btn--sec" id="op-cam-retake">${escapeHtml(t('owner.cameraRetake'))}</button>
+              <button type="button" class="pr-btn pr-btn--pri" id="op-cam-accept">${escapeHtml(t('owner.cameraUsePhoto'))}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderRunway(): string {
     const lang = getLang();
-    const localizedProductOptions = this.products
-      .filter((p) => !p.isArchived)
+    const activeProds = this.products.filter((p) => !p.isArchived);
+    if (!this.runwayDraft.productId && activeProds[0]) {
+      this.runwayDraft.productId = String(activeProds[0].id);
+      this.runwayDraft.secondaryUrl = activeProds[0].primaryImageUrl;
+      this.runwayDraft.colorName = activeProds[0].variants[0]?.colorName || '';
+    }
+    if (!this.runwayDraft.runwayModelId && this.runwayModels[0]) {
+      this.runwayDraft.runwayModelId = String(this.runwayModels[0].id);
+    }
+
+    const selectedProd = activeProds.find((p) => String(p.id) === this.runwayDraft.productId) || activeProds[0];
+    const localizedProductOptions = activeProds
       .map((p) => {
         const loc = getLocalizedProduct({ ...p, id: p.slug }, lang);
-        return `<option value="${p.id}">${escapeHtml(loc.name)}</option>`;
+        return `<option value="${p.id}"${String(p.id) === String(selectedProd?.id || '') ? ' selected' : ''}>${escapeHtml(loc.name)}</option>`;
       })
       .join('');
+
+    const prodMap = new Map(this.products.map((p) => [p.id, p]));
+    const modelMap = new Map(this.runwayModels.map((m) => [m.id, m]));
+    const isTryOnMode = this.runwayDraft.assetType === 'on_model_photo';
+    const selectedSourceImg = this.runwayDraft.secondaryUrl || selectedProd?.primaryImageUrl || '';
+    const sourceGallery = selectedProd?.images?.length
+      ? selectedProd.images
+      : selectedProd
+      ? [{ url: selectedProd.primaryImageUrl, colorName: '' }]
+      : [];
+
+    const modeLabel = (mode: string) => {
+      if (mode === 'ai_preview') return t('owner.typeAiPreview');
+      if (mode === 'garment_flat') return t('owner.typeGarmentFlat');
+      return t('owner.typeOnModel');
+    };
 
     return `
       <section class="pr-sec">
@@ -4091,69 +5800,194 @@ export class OwnerPortal {
             <h3>${escapeHtml(t('owner.createModelTitle'))} (<span class="ltr-num">${this.runwayModels.length}</span>)</h3>
             <label class="pr-field">
               <span>${escapeHtml(t('owner.modelName'))}</span>
-              <input name="name" required placeholder="e.g. Evening Knitwear Edit">
+              <input name="name" required value="${escapeHtml(this.modelDraft.name)}" placeholder="e.g. Evening Knitwear Edit">
             </label>
             <label class="pr-field">
               <span>${escapeHtml(t('owner.modelSubtitle'))}</span>
-              <input name="subtitle" placeholder="e.g. Model 07 · Studio">
+              <input name="subtitle" value="${escapeHtml(this.modelDraft.subtitle)}" placeholder="e.g. Model 07 · Studio">
             </label>
             <label class="pr-field">
-              <span>${escapeHtml(t('owner.modelImg'))}</span>
-              <div class="pr-inline-add">
-                <input id="op-model-image-url" name="imageUrl" required placeholder="/uploads/... or https://..." dir="ltr">
-                <label class="pr-btn pr-btn--sec pr-upload-lbl">
-                  ${escapeHtml(t('common.add'))}
-                  <input id="op-model-file-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
-                </label>
-              </div>
+              <span>${escapeHtml(t('owner.modelDesc'))}</span>
+              <textarea name="description" rows="2" placeholder="${escapeHtml(t('owner.modelDescPlaceholder'))}">${escapeHtml(this.modelDraft.description)}</textarea>
             </label>
+            <div class="pr-field">
+              <span>${escapeHtml(t('owner.modelImg'))}</span>
+              <input id="op-model-image-url" name="imageUrl" required value="${escapeHtml(this.modelDraft.imageUrl)}" placeholder="/uploads/... or https://..." dir="ltr">
+              ${this.renderMobileUploadBar('op-model-upload', false)}
+              ${
+                this.modelDraft.imageUrl
+                  ? `<div class="op-model-draft-strip">
+                      <img class="op-model-draft-thumb" src="${escapeHtml(this.modelDraft.imageUrl)}" alt="${escapeHtml(this.modelDraft.name || 'Model')}">
+                      <div class="op-model-draft-actions">
+                        <span class="op-model-mode-tag${this.modelDraft.activeImageMode === 'cutout' ? ' is-cutout' : ''}">${escapeHtml(
+                          this.modelDraft.activeImageMode === 'cutout' ? t('owner.bgBadgeCutout') : t('owner.bgBadgeOriginal')
+                        )}</span>
+                        ${
+                          this.modelDraft.cutoutImageUrl && this.modelDraft.activeImageMode !== 'cutout'
+                            ? `<button type="button" class="pr-btn pr-btn--sec pr-btn--sm" id="op-model-draft-use-cutout">${escapeHtml(t('owner.bgSwitchToCutout'))}</button>`
+                            : ''
+                        }
+                        ${
+                          this.modelDraft.originalImageUrl && this.modelDraft.cutoutImageUrl && this.modelDraft.activeImageMode === 'cutout'
+                            ? `<button type="button" class="pr-btn pr-btn--sec pr-btn--sm" id="op-model-draft-use-orig">${escapeHtml(t('owner.bgSwitchToOriginal'))}</button>`
+                            : ''
+                        }
+                        <button type="button" class="pr-btn pr-btn--sec pr-btn--sm" id="op-model-reprocess-bg">${escapeHtml(t('owner.bgRunNowBtn'))}</button>
+                      </div>
+                    </div>`
+                  : ''
+              }
+            </div>
             <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.saveModel'))}</button>
           </form>
 
           <form id="op-render-asset-form" class="pr-panel-box pr-form">
-            <h3>${escapeHtml(t('owner.renderAssetsTitle', { count: this.renderAssets.length }))}</h3>
-            <label class="pr-field">
-              <span>${escapeHtml(t('owner.assetProduct'))}</span>
-              <select name="productId" required>
-                ${localizedProductOptions}
-              </select>
-            </label>
+            <h3>${escapeHtml(t('owner.renderAssetsTitle', { count: this.renderAssets.filter((a) => a.assetType !== '3d_glb').length }))}</h3>
+            <p class="pr-sub">${escapeHtml(t('owner.renderAssetsSub'))}</p>
+            <div class="pr-grid-2">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.assetProduct'))}</span>
+                <select id="op-ra-product" name="productId" required>
+                  ${localizedProductOptions}
+                </select>
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.assetVariant'))}</span>
+                <select id="op-ra-variant" name="variantId">
+                  <option value="">${escapeHtml(t('owner.noVariantLink'))}</option>
+                  ${(selectedProd?.variants || [])
+                    .map(
+                      (v) =>
+                        `<option value="${v.id ?? ''}"${String(v.id ?? '') === this.runwayDraft.variantId ? ' selected' : ''}>${escapeHtml(v.sizeLabel)} · ${escapeHtml(v.colorName)}</option>`
+                    )
+                    .join('')}
+                </select>
+              </label>
+            </div>
             <div class="pr-grid-2">
               <label class="pr-field">
                 <span>${escapeHtml(t('owner.assetModel'))}</span>
-                <select name="runwayModelId">
+                <select id="op-ra-model" name="runwayModelId">
                   ${this.runwayModels
                     .map(
                       (m) =>
-                        `<option value="${m.id}">${escapeHtml(m.code)} · ${escapeHtml(m.name)}</option>`
+                        `<option value="${m.id}"${String(m.id) === this.runwayDraft.runwayModelId ? ' selected' : ''}>${escapeHtml(m.code)} · ${escapeHtml(m.name)}</option>`
                     )
                     .join('')}
                 </select>
               </label>
               <label class="pr-field">
                 <span>${escapeHtml(t('owner.assetType'))}</span>
-                <select name="assetType">
-                  <option value="on_model_photo">${escapeHtml(t('owner.typeOnModel'))}</option>
-                  <option value="ai_preview">${escapeHtml(t('owner.typeAiPreview'))}</option>
-                  <option value="garment_flat">${escapeHtml(t('owner.typeGarmentFlat'))}</option>
-                  <option value="3d_glb">${escapeHtml(t('owner.type3dGlb'))}</option>
+                <select id="op-ra-type" name="assetType">
+                  <option value="on_model_photo"${this.runwayDraft.assetType === 'on_model_photo' ? ' selected' : ''}>${escapeHtml(t('owner.typeOnModel'))}</option>
+                  <option value="ai_preview"${this.runwayDraft.assetType === 'ai_preview' ? ' selected' : ''}>${escapeHtml(t('owner.typeAiPreview'))}</option>
+                  <option value="garment_flat"${this.runwayDraft.assetType === 'garment_flat' ? ' selected' : ''}>${escapeHtml(t('owner.typeGarmentFlat'))}</option>
                 </select>
               </label>
             </div>
-            <label class="pr-field">
-              <span>${escapeHtml(t('owner.assetColor'))}</span>
-              <input name="colorName" placeholder="e.g. Warm Taupe">
-            </label>
-            <label class="pr-field">
+
+            <div class="pr-subbox">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.assetGarmentSource'))}</span>
+                <select id="op-ra-source-pick">
+                  ${sourceGallery
+                    .map(
+                      (im, idx) =>
+                        `<option value="${escapeHtml(im.url)}"${im.url === selectedSourceImg ? ' selected' : ''}>#${idx + 1}${im.colorName ? ` · ${escapeHtml(im.colorName)}` : ''}</option>`
+                    )
+                    .join('')}
+                </select>
+              </label>
+              <input id="op-ra-secondary-url" name="secondaryUrl" value="${escapeHtml(selectedSourceImg)}" placeholder="/uploads/... or https://..." dir="ltr">
+              ${this.renderMobileUploadBar('op-garment-upload', false)}
+            </div>
+
+            ${
+              isTryOnMode
+                ? `<div class="pr-tryon-preview-box">
+                    <button type="button" class="pr-btn pr-btn--pri" id="op-generate-tryon"${this.tryOnGenerating || !selectedProd || !this.runwayModels.length ? ' disabled' : ''}>
+                      ${escapeHtml(this.tryOnGenerating ? t('owner.generatingTryOn') : t('owner.generateTryOn'))}
+                    </button>
+                    ${this.tryOnError ? `<p class="pr-error" role="alert">${escapeHtml(this.tryOnError)}</p>` : ''}
+                    ${
+                      this.tryOnLastPreview
+                        ? `<div class="pr-tryon-compare">
+                            <div class="pr-tryon-thumb">
+                              <img src="${escapeHtml(this.tryOnLastPreview.garmentImageUrl)}" alt="">
+                              <span>${escapeHtml(t('owner.typeGarmentFlat'))}</span>
+                            </div>
+                            <div class="pr-tryon-thumb">
+                              <img src="${escapeHtml(this.tryOnLastPreview.modelImageUrl)}" alt="">
+                              <span>${escapeHtml(t('owner.assetModel'))}</span>
+                            </div>
+                            <div class="pr-tryon-thumb">
+                              <img src="${escapeHtml(this.tryOnLastPreview.previewUrl)}" alt="">
+                              <span>${escapeHtml(t('owner.typeOnModel'))}</span>
+                            </div>
+                          </div>`
+                        : ''
+                    }
+                  </div>`
+                : ''
+            }
+
+            <div class="pr-grid-2">
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.assetColor'))}</span>
+                <input id="op-ra-color" name="colorName" value="${escapeHtml(this.runwayDraft.colorName)}" placeholder="e.g. Warm Taupe">
+              </label>
+              <label class="pr-field">
+                <span>${escapeHtml(t('owner.assetCaption'))}</span>
+                <input name="caption" value="${escapeHtml(this.runwayDraft.caption)}" placeholder="...">
+              </label>
+            </div>
+            <div class="pr-field">
               <span>${escapeHtml(t('owner.assetUrl'))}</span>
-              <input name="assetUrl" required placeholder="/assets/... or https://..." dir="ltr">
-            </label>
-            <label class="pr-field">
-              <span>${escapeHtml(t('owner.assetCaption'))}</span>
-              <input name="caption" placeholder="...">
-            </label>
-            <button type="submit" class="pr-btn pr-btn--pri">${escapeHtml(t('owner.saveAsset'))}</button>
+              <input id="op-ra-asset-url" name="assetUrl" value="${escapeHtml(this.runwayDraft.assetUrl || (this.runwayDraft.assetType === 'garment_flat' ? selectedSourceImg : ''))}" placeholder="/uploads/... or https://..." dir="ltr">
+              ${this.renderMobileUploadBar('op-asset-upload', false)}
+            </div>
+            ${
+              this.uploadProgress && this.uploadProgress.target !== 'product'
+                ? `<div class="pr-upload-progress">
+                    <span>${escapeHtml(t('owner.uploadingProgress', { current: this.uploadProgress.current, total: this.uploadProgress.total }))}</span>
+                    <div class="pr-upload-progress-bar"><div class="pr-upload-progress-fill" style="width:65%"></div></div>
+                  </div>`
+                : ''
+            }
+            <button type="submit" class="pr-btn pr-btn--sec">${escapeHtml(t('owner.saveAsset'))}</button>
           </form>
+        </div>
+
+        <div class="pr-panel-box">
+          <h3>${escapeHtml(t('owner.savedAssetsList'))} (<span class="ltr-num">${this.renderAssets.filter((a) => a.assetType !== '3d_glb').length}</span>)</h3>
+          ${
+            this.renderAssets.filter((a) => a.assetType !== '3d_glb').length === 0
+              ? `<p class="pr-muted">${escapeHtml(t('owner.noAssetsYet'))}</p>`
+              : `<div class="pr-assets-grid">
+                  ${this.renderAssets
+                    .filter((a) => a.assetType !== '3d_glb')
+                    .map((a) => {
+                      const prod = prodMap.get(a.productId);
+                      const model = a.runwayModelId ? modelMap.get(a.runwayModelId) : null;
+                      const prodTitle = prod ? getLocalizedProduct({ ...prod, id: prod.slug }, lang).name : `#${a.productId}`;
+                      return `
+                        <div class="pr-asset-card">
+                          <div class="pr-asset-card-img">
+                            <img src="${escapeHtml(a.assetUrl)}" alt="${escapeHtml(prodTitle)}">
+                          </div>
+                          <span class="pr-asset-mode">${escapeHtml(modeLabel(a.assetType))}</span>
+                          <strong>${escapeHtml(prodTitle)}</strong>
+                          <p class="pr-sub">
+                            ${model ? `${escapeHtml(model.code)} · ${escapeHtml(model.name)}` : '—'}
+                            ${a.colorName ? ` · ${escapeHtml(getLocalizedColorName(a.colorName, lang))}` : ''}
+                          </p>
+                          <button type="button" class="pr-btn pr-btn--ghost" data-op-del-asset="${a.id}">${escapeHtml(t('common.delete'))}</button>
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>`
+          }
         </div>
 
         <div class="pr-panel-box">
@@ -4165,19 +5999,54 @@ export class OwnerPortal {
                 : this.runwayModels
                     .map((m) => {
                       const pins = this.runwayPins.filter((p) => p.runwayModelId === m.id);
+                      const pinDraft = this.pinDraftByModel[m.id] || { productId: '', posX: '50', posY: '45' };
+                      const modelProdOptions = activeProds
+                        .map((pr) => {
+                          const locPr = getLocalizedProduct({ ...pr, id: pr.slug }, lang);
+                          return `<option value="${pr.id}"${String(pr.id) === pinDraft.productId ? ' selected' : ''}>${escapeHtml(locPr.name)}</option>`;
+                        })
+                        .join('');
                       return `
                 <div class="pr-model-card">
                   <img src="${escapeHtml(m.image640Url)}" alt="${escapeHtml(m.name)}">
                   <div class="pr-model-info">
-                    <strong><span class="ltr-num">${escapeHtml(m.code)}</span> · ${escapeHtml(m.name)}</strong>
-                    <p class="pr-sub">${escapeHtml(t('owner.pinsCount', { count: pins.length }))}</p>
+                    <div class="pr-model-head">
+                      <div>
+                        <strong><span class="ltr-num">${escapeHtml(m.code)}</span> · ${escapeHtml(m.name)}</strong>
+                        <p class="pr-sub">${escapeHtml(t('owner.pinsCount', { count: pins.length }))}</p>
+                      </div>
+                      <button type="button" class="pr-btn pr-btn--danger-outline pr-btn--icon-txt pr-btn--sm" data-op-del-model="${m.id}" aria-label="${escapeHtml(t('owner.deleteBtn'))}: ${escapeHtml(m.name)}">${renderTrashIconSvg()}<span>${escapeHtml(t('owner.deleteBtn'))}</span></button>
+                    </div>
+                    <div class="op-model-mode-bar">
+                      <span class="op-model-mode-tag${m.activeImageMode === 'cutout' ? ' is-cutout' : ''}">${escapeHtml(
+                        m.activeImageMode === 'cutout' ? t('owner.bgBadgeCutout') : t('owner.bgBadgeOriginal')
+                      )}</span>
+                      ${
+                        m.activeImageMode === 'cutout' && m.originalImageUrl
+                          ? `<button type="button" class="pr-btn pr-btn--sec pr-btn--sm" data-op-toggle-model-img="${m.id}" data-mode="original"${this.togglingModelImageId === m.id ? ' disabled' : ''}>${escapeHtml(t('owner.bgSwitchToOriginal'))}</button>`
+                          : m.cutoutImageUrl
+                          ? `<button type="button" class="pr-btn pr-btn--sec pr-btn--sm" data-op-toggle-model-img="${m.id}" data-mode="cutout"${this.togglingModelImageId === m.id ? ' disabled' : ''}>${escapeHtml(t('owner.bgSwitchToCutout'))}</button>`
+                          : `<button type="button" class="pr-btn pr-btn--sec pr-btn--sm" data-op-run-model-bg="${m.id}">${escapeHtml(t('owner.bgRunNowBtn'))}</button>`
+                      }
+                    </div>
+                    ${
+                      pins.length > 0
+                        ? `<div class="pr-pin-summary-list">${pins
+                            .map((pin) => {
+                              const pr = prodMap.get(pin.productId);
+                              const prTitle = pr ? getLocalizedProduct({ ...pr, id: pr.slug }, lang).name : `#${pin.productId}`;
+                              return `<span class="pr-pin-tag"><b class="ltr-num">#${pin.pinNumber}</b> ${escapeHtml(prTitle)} <small class="ltr-num">(${pin.posX}%, ${pin.posY}%)</small></span>`;
+                            })
+                            .join('')}</div>`
+                        : ''
+                    }
                     <div class="pr-pin-adder">
                       <select data-op-pin-product="${m.id}" class="pr-select">
                         <option value="">${escapeHtml(t('owner.addPinProduct'))}...</option>
-                        ${localizedProductOptions}
+                        ${modelProdOptions}
                       </select>
-                      <input type="number" min="10" max="90" value="50" data-op-pin-x="${m.id}" title="X %" dir="ltr">
-                      <input type="number" min="10" max="90" value="45" data-op-pin-y="${m.id}" title="Y %" dir="ltr">
+                      <input type="number" min="5" max="95" value="${escapeHtml(pinDraft.posX)}" data-op-pin-x="${m.id}" title="X %" dir="ltr">
+                      <input type="number" min="5" max="95" value="${escapeHtml(pinDraft.posY)}" data-op-pin-y="${m.id}" title="Y %" dir="ltr">
                       <button type="button" class="pr-btn pr-btn--sec" data-op-save-pins="${m.id}">${escapeHtml(t('owner.addPinBtn'))}</button>
                     </div>
                   </div>
@@ -4416,6 +6285,10 @@ export class OwnerPortal {
         </div>
 
         ${this.renderProductEditor()}
+        ${this.renderDeleteProductModal()}
+        ${this.renderDeleteModelModal()}
+        ${this.renderPublishPreviewModal()}
+        ${this.renderBgRemovalModal()}
         ${this.renderStockMoveModal()}
         ${this.renderSupplierModal()}
         ${this.renderPoModals()}
@@ -4423,6 +6296,564 @@ export class OwnerPortal {
         ${this.renderExpenseModal()}
         ${this.renderAccountingModals()}
         ${this.renderReturnModal()}
+        ${this.renderCameraReviewModal()}
+      </div>
+    `;
+
+    if (this.pendingPublishPreview && (this.pendingPublishPreview.kind === 'model' || this.pendingPublishPreview.kind === 'pins')) {
+      this.syncPublishPreviewFigure();
+    }
+  }
+
+  private syncPublishPreviewFigure() {
+    const modal = document.getElementById('op-publish-preview-modal');
+    if (!modal) return;
+    const fig = modal.querySelector('.op-rw-preview .rw__figure') as HTMLElement | null;
+    const imgEl = fig?.querySelector('img') as HTMLImageElement | null;
+    const src = imgEl?.getAttribute('src') || '';
+    if (!fig || !src) return;
+
+    const probe = new Image();
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      probe.crossOrigin = 'anonymous';
+    }
+    probe.onload = () => {
+      if (!fig.isConnected) return;
+      try {
+        const natW = probe.naturalWidth;
+        const natH = probe.naturalHeight;
+        if (natW > 0 && natH > 0) {
+          const arVal = Math.max(0.28, Math.min(1.05, natW / natH)).toFixed(4);
+          fig.style.setProperty('--rw-ar', arVal);
+        }
+
+        const w = 64;
+        const h = Math.max(1, Math.round((w * natH) / Math.max(1, natW)));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        ctx.drawImage(probe, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h).data;
+
+        const cornerAlphas = [
+          data[3],
+          data[(w - 1) * 4 + 3],
+          data[((h - 1) * w) * 4 + 3],
+          data[((h - 1) * w + (w - 1)) * 4 + 3]
+        ];
+        const hasTransparentBackdrop = cornerAlphas.some((a) => a <= 200);
+        if (!hasTransparentBackdrop) {
+          fig.style.setProperty('--rw-foot', '0');
+          fig.style.setProperty('--rw-hscale', '1');
+          return;
+        }
+
+        let firstRow = 0;
+        let lastRow = h - 1;
+        let found = false;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            if (data[(y * w + x) * 4 + 3] > 32) {
+              firstRow = y;
+              found = true;
+              break;
+            }
+          }
+          if (found) break;
+        }
+        if (!found) return;
+
+        let foundBottom = false;
+        for (let y = h - 1; y >= firstRow; y--) {
+          for (let x = 0; x < w; x++) {
+            if (data[(y * w + x) * 4 + 3] > 32) {
+              lastRow = y;
+              foundBottom = true;
+              break;
+            }
+          }
+          if (foundBottom) break;
+        }
+
+        const foot = Math.max(0, Math.min(0.45, (h - 1 - lastRow) / h));
+        const visFrac = Math.max(0.2, (lastRow - firstRow + 1) / h);
+        const hscale = visFrac >= 0.94 && visFrac <= 0.985 ? 1 : Math.max(0.95, Math.min(1.65, 0.962 / visFrac));
+        fig.style.setProperty('--rw-foot', foot.toFixed(4));
+        fig.style.setProperty('--rw-hscale', hscale.toFixed(4));
+      } catch {
+        // leave default CSS vars on tainted canvas
+      }
+    };
+    probe.src = src;
+  }
+
+  private renderDeleteProductModal(): string {
+    if (!this.deletingProduct) return '';
+    const p = this.deletingProduct;
+    const lang = getLang();
+    const loc = getLocalizedProduct({ ...p, id: p.slug }, lang);
+    const catName = getLocalizedCategoryLabel(p.categorySlug, p.categorySlug, lang);
+    const hasHistory = Boolean(p.hasHistory);
+
+    return `
+      <div class="pr-modal-backdrop" id="op-delete-product-modal">
+        <div class="pr-modal pr-modal--sm" role="dialog" aria-modal="true" aria-label="${escapeHtml(t('owner.deleteDialogTitle'))}">
+          <div class="pr-modal-head">
+            <h3>${escapeHtml(t('owner.deleteDialogTitle'))}</h3>
+            <button type="button" class="pr-icon-close" id="op-del-cancel" aria-label="${escapeHtml(t('common.close'))}"${this.deletingProductBusy ? ' disabled' : ''}>×</button>
+          </div>
+          <div class="pr-form">
+            <div class="pr-del-preview">
+              <img src="${escapeHtml(p.primaryImageUrl)}" alt="${escapeHtml(loc.name)}">
+              <div class="pr-del-preview-info">
+                <strong>${escapeHtml(loc.name)}</strong>
+                <span><span class="ltr-num">${escapeHtml(p.sku)}</span> · ${escapeHtml(catName)}${p.brandLabel ? ` · ${escapeHtml(p.brandLabel)}` : ''}</span>
+              </div>
+            </div>
+            <p class="pr-del-note${hasHistory ? ' pr-del-note--safe' : ''}">
+              ${escapeHtml(hasHistory ? t('owner.deleteArchiveWarning') : t('owner.deleteConfirmWarning'))}
+            </p>
+            ${this.deleteConfirmError ? `<p class="pr-error" role="alert">${escapeHtml(this.deleteConfirmError)}</p>` : ''}
+            <div class="pr-modal-foot pr-modal-foot--end">
+              <button type="button" class="pr-btn pr-btn--sec" id="op-del-cancel"${this.deletingProductBusy ? ' disabled' : ''}>${escapeHtml(t('common.cancel'))}</button>
+              <button type="button" class="pr-btn pr-btn--danger" id="op-del-confirm"${this.deletingProductBusy ? ' disabled' : ''}>
+                ${escapeHtml(
+                  this.deletingProductBusy
+                    ? t('owner.deletingProduct')
+                    : hasHistory
+                    ? t('owner.confirmArchiveBtn')
+                    : t('owner.deleteProductConfirmBtn')
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderDeleteModelModal(): string {
+    if (!this.deletingRunwayModel) return '';
+    const m = this.deletingRunwayModel;
+    const pinCount = this.runwayPins.filter((p) => p.runwayModelId === m.id).length;
+    const assetCount = this.renderAssets.filter((a) => a.runwayModelId === m.id && a.assetType !== '3d_glb').length;
+
+    return `
+      <div class="pr-modal-backdrop" id="op-delete-model-modal">
+        <div class="pr-modal pr-modal--sm" role="dialog" aria-modal="true" aria-label="${escapeHtml(t('owner.deleteModelTitle'))}">
+          <div class="pr-modal-head">
+            <h3>${escapeHtml(t('owner.deleteModelTitle'))}</h3>
+            <button type="button" class="pr-icon-close" id="op-del-model-cancel" aria-label="${escapeHtml(t('common.close'))}"${this.deletingModelBusy ? ' disabled' : ''}>×</button>
+          </div>
+          <div class="pr-form">
+            <div class="pr-del-preview">
+              <img src="${escapeHtml(m.image640Url)}" alt="${escapeHtml(m.name)}">
+              <div class="pr-del-preview-info">
+                <strong><span class="ltr-num">${escapeHtml(m.code)}</span> · ${escapeHtml(m.name)}</strong>
+                <span>${escapeHtml(m.subtitle || '')}</span>
+                <span class="pr-muted">${escapeHtml(t('owner.pinsCount', { count: pinCount }))}${assetCount > 0 ? ` · ${assetCount} assets` : ''}</span>
+              </div>
+            </div>
+            <p class="pr-del-note">${escapeHtml(t('owner.deleteModelWarning'))}</p>
+            ${this.deleteModelError ? `<p class="pr-error" role="alert">${escapeHtml(this.deleteModelError)}</p>` : ''}
+            <div class="pr-modal-foot pr-modal-foot--end">
+              <button type="button" class="pr-btn pr-btn--sec" id="op-del-model-cancel"${this.deletingModelBusy ? ' disabled' : ''}>${escapeHtml(t('common.cancel'))}</button>
+              <button type="button" class="pr-btn pr-btn--danger" id="op-del-model-confirm"${this.deletingModelBusy ? ' disabled' : ''}>
+                ${escapeHtml(this.deletingModelBusy ? t('owner.deletingProduct') : t('owner.deleteModelConfirmBtn'))}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderPublishPreviewModal(): string {
+    const job = this.pendingPublishPreview;
+    if (!job) return '';
+
+    const lang = getLang();
+    const cur = this.shop?.currency || 'IQD';
+    const locStore = getLocalizedStoreInfo(
+      this.shop || { slug: this.owner?.shopSlug || 'haisen', name: this.owner?.shopName || 'HAISEN' }
+    );
+
+    let noticeMsg = '';
+    let canConfirm = true;
+    let bodyMarkup = '';
+
+    if (job.kind === 'model') {
+      noticeMsg = t('owner.previewModelNotice');
+      const totalLooks = this.runwayModels.length + 1;
+      const counterLabel = t('runway.counter', { n: totalLooks, total: totalLooks });
+      bodyMarkup = `
+        <div class="rw rw--still rw--list has-dividers op-rw-preview" style="--rw-c-stage:#ffffff;--rw-c-panel:#ffffff;--rw-c-text:#151413;--rw-c-muted:#66625c;--rw-c-accent:#0e0e0e;--rw-c-on-accent:#ffffff;--rw-c-line:#dcd8d0;--rw-hf:var(--font-heading--family, inherit);">
+          <div class="op-rw-preview-grid">
+            <div class="op-rw-preview-left">
+              <div class="rw__head op-rw-preview-head">
+                <div class="rw__intro">
+                  <h4 class="rw__title">${escapeHtml(locStore.heroTitle || t('runway.defaultTitle'))}</h4>
+                  ${job.description ? `<p class="rw__sub">${escapeHtml(job.description)}</p>` : locStore.heroSubtitle ? `<p class="rw__sub">${escapeHtml(locStore.heroSubtitle)}</p>` : ''}
+                </div>
+              </div>
+              <div class="op-rw-figure-frame">
+                <div class="rw__figure" style="--rw-ar:0.5625">
+                  <span class="rw__shadow" aria-hidden="true"></span>
+                  <div class="rw__art">
+                    <img src="${escapeHtml(job.imageUrl)}" alt="${escapeHtml(job.name)}">
+                  </div>
+                </div>
+              </div>
+              <div class="op-rw-tick-preview">
+                <span class="rw__tick-bar"></span>
+                <span class="rw__tick-label"><span class="ltr-num">${escapeHtml(job.previewCode)}</span>&nbsp;&nbsp;${escapeHtml(job.name)}</span>
+              </div>
+            </div>
+            <div class="rw__right op-rw-preview-right">
+              <div class="rw__panel-head">
+                <h4 class="rw__panel-title"><span class="ltr-num">${escapeHtml(job.previewCode)}</span> · ${escapeHtml(job.name)}</h4>
+                <span class="rw__label">${escapeHtml(counterLabel)}</span>
+              </div>
+              <div class="op-rw-model-meta">
+                <div class="op-rw-meta-row">
+                  <span class="op-rw-meta-lbl">${escapeHtml(t('owner.modelSubtitle'))}</span>
+                  <strong>${escapeHtml(job.subtitle)}</strong>
+                </div>
+                ${
+                  job.description
+                    ? `<div class="op-rw-meta-row"><span class="op-rw-meta-lbl">${escapeHtml(t('owner.modelDesc'))}</span><p>${escapeHtml(job.description)}</p></div>`
+                    : ''
+                }
+                <div class="op-rw-meta-row">
+                  <span class="op-rw-meta-lbl">${escapeHtml(t('owner.previewStatusLive'))}</span>
+                  <span class="pr-muted">${escapeHtml(t('owner.pinsCount', { count: 0 }))}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (job.kind === 'asset') {
+      noticeMsg = t('owner.previewAssetNotice');
+      const prod = this.products.find((p) => p.id === job.productId);
+      const locProd = prod ? getLocalizedProduct({ ...prod, id: prod.slug }, lang) : null;
+      const selModel = job.runwayModelId ? this.runwayModels.find((m) => m.id === job.runwayModelId) : null;
+      const selVariant = job.variantId && prod ? prod.variants.find((v) => v.id === job.variantId) : null;
+      const modeText =
+        job.assetType === 'ai_preview'
+          ? t('owner.typeAiPreview')
+          : job.assetType === 'garment_flat'
+          ? t('owner.typeGarmentFlat')
+          : t('owner.typeOnModel');
+
+      const displayPrice = selVariant?.sellingPrice ?? prod?.sellingPrice ?? 0;
+      const colorText = job.colorName || selVariant?.colorName || prod?.variants[0]?.colorName || '';
+      const colorHex = selVariant?.colorHex || prod?.variants[0]?.colorHex || '#151413';
+      const sizeText = selVariant?.sizeLabel || prod?.variants[0]?.sizeLabel || 'M';
+      const isFlat = job.assetType === 'garment_flat';
+      const isTryOn = job.assetType === 'on_model_photo';
+      const hasValidAssetUrl = Boolean(job.assetUrl);
+      canConfirm = hasValidAssetUrl;
+
+      let stageVisualHtml = '';
+      if (isTryOn && !hasValidAssetUrl) {
+        stageVisualHtml = `
+          <div class="op-tryon-unavailable">
+            <strong>${escapeHtml(t('owner.tryOnUnavailableTitle'))}</strong>
+            <p>${escapeHtml(t('owner.tryOnUnavailablePreview'))}</p>
+            ${this.tryOnError ? `<p class="pr-error" role="alert">${escapeHtml(this.tryOnError)}</p>` : ''}
+            ${
+              job.secondaryUrl
+                ? `<div class="op-tryon-ref-strip">
+                    ${selModel ? `<div class="op-tryon-ref-item"><img src="${escapeHtml(selModel.image640Url)}" alt="${escapeHtml(selModel.name)}"><span>${escapeHtml(selModel.name)}</span></div>` : ''}
+                    <div class="op-tryon-ref-item"><img src="${escapeHtml(job.secondaryUrl)}" alt="${escapeHtml(locProd?.name || '')}"><span>${escapeHtml(t('owner.typeGarmentFlat'))}</span></div>
+                  </div>`
+                : ''
+            }
+          </div>
+        `;
+      } else {
+        const mainStageImg = job.assetUrl || job.secondaryUrl || prod?.primaryImageUrl || '';
+        stageVisualHtml = `
+          <div class="cz-photo-viewport">
+            <img class="cz-model-photo${isFlat ? ' is-clothing-only' : ''}" src="${escapeHtml(mainStageImg)}" alt="${escapeHtml(locProd?.name || '')}">
+          </div>
+          ${
+            job.assetType === 'ai_preview' && job.secondaryUrl
+              ? `<div class="cz-pending-tray">
+                  <div class="cz-pending-card">
+                    <img src="${escapeHtml(job.secondaryUrl)}" alt="${escapeHtml(locProd?.name || '')}">
+                    <div class="cz-pending-copy">
+                      <div class="cz-pending-top">
+                        <span>${escapeHtml(t('owner.typeAiPreview'))}</span>
+                        ${selModel ? `<span>${escapeHtml(selModel.code)} · ${escapeHtml(selModel.name)}</span>` : ''}
+                      </div>
+                      <strong>${escapeHtml(locProd?.name || '')}</strong>
+                      <span class="cz-pending-variant">
+                        <span class="cz-inline-dot" style="background-color:${escapeHtml(colorHex)}"></span>
+                        ${escapeHtml(getLocalizedColorName(colorText || 'Standard', lang))} · ${escapeHtml(getLocalizedSizeLabel(sizeText, lang))}
+                      </span>
+                      ${job.caption ? `<p>${escapeHtml(job.caption)}</p>` : ''}
+                    </div>
+                  </div>
+                </div>`
+              : `<div class="cz-stage-bottom">
+                  <span class="cz-stage-caption">${escapeHtml(job.caption || modeText)}${selModel ? ` · ${escapeHtml(selModel.code)} · ${escapeHtml(selModel.name)}` : ''}</span>
+                </div>`
+          }
+        `;
+      }
+
+      bodyMarkup = `
+        <div class="op-asset-preview-grid">
+          <div class="cz-stage-wrap${isFlat ? ' is-clothing-only' : ''}">
+            <div class="op-stage-mode-bar">
+              <span>${escapeHtml(modeText)}</span>
+              ${selModel ? `<span class="ltr-num">${escapeHtml(selModel.code)} · ${escapeHtml(selModel.name)}</span>` : ''}
+            </div>
+            ${stageVisualHtml}
+          </div>
+          <div class="op-pd-preview">
+            <span class="pd-sku ltr-num">${escapeHtml(selVariant?.variantSku || prod?.sku || '')}</span>
+            <h4 class="pd-title">${escapeHtml(locProd?.name || `#${job.productId}`)}</h4>
+            <div class="pd-price ltr-num">${fmtMoney(displayPrice, cur)}</div>
+            <div class="op-pd-meta-block">
+              <div class="op-pd-meta-line">
+                <span>${escapeHtml(t('owner.assetType'))}</span>
+                <strong>${escapeHtml(modeText)}</strong>
+              </div>
+              ${
+                selModel
+                  ? `<div class="op-pd-meta-line">
+                      <span>${escapeHtml(t('owner.assetModel'))}</span>
+                      <strong><span class="ltr-num">${escapeHtml(selModel.code)}</span> · ${escapeHtml(selModel.name)}</strong>
+                    </div>`
+                  : ''
+              }
+              ${
+                colorText
+                  ? `<div class="op-pd-meta-line">
+                      <span>${escapeHtml(t('owner.assetColor'))}</span>
+                      <strong class="op-pd-color-val"><span class="cz-inline-dot" style="background-color:${escapeHtml(colorHex)}"></span>${escapeHtml(getLocalizedColorName(colorText, lang))}</strong>
+                    </div>`
+                  : ''
+              }
+              ${
+                selVariant
+                  ? `<div class="op-pd-meta-line">
+                      <span>${escapeHtml(t('owner.assetVariant'))}</span>
+                      <strong>${escapeHtml(getLocalizedSizeLabel(selVariant.sizeLabel, lang))} · ${escapeHtml(getLocalizedColorName(selVariant.colorName, lang))}</strong>
+                    </div>`
+                  : ''
+              }
+              ${
+                job.caption
+                  ? `<div class="op-pd-meta-line">
+                      <span>${escapeHtml(t('owner.assetCaption'))}</span>
+                      <p>${escapeHtml(job.caption)}</p>
+                    </div>`
+                  : ''
+              }
+            </div>
+            ${
+              job.secondaryUrl
+                ? `<div class="op-garment-ref-thumb">
+                    <img src="${escapeHtml(job.secondaryUrl)}" alt="${escapeHtml(locProd?.name || '')}">
+                    <span>${escapeHtml(t('owner.assetGarmentSource'))}</span>
+                  </div>`
+                : ''
+            }
+            <div class="op-pd-cta-preview">${escapeHtml(t('pd.addToBag', { price: fmtMoney(displayPrice, cur) }))}</div>
+          </div>
+        </div>
+      `;
+    } else {
+      noticeMsg = t('owner.previewPinNotice');
+      const model = this.runwayModels.find((m) => m.id === job.modelId);
+      const prodMap = new Map(this.products.map((pr) => [pr.id, pr]));
+      if (!model) {
+        canConfirm = false;
+      }
+
+      const pinsHtml = job.pins
+        .map((pin, idx) => {
+          const pinNum = idx + 1;
+          const isNew = idx === job.pins.length - 1;
+          const item = prodMap.get(pin.productId);
+          const locItem = item ? getLocalizedProduct({ ...item, id: item.slug }, lang) : null;
+          const tip = locItem && item ? `${locItem.name} · ${fmtMoney(item.sellingPrice, cur)}` : `#${pin.productId}`;
+          return `<div class="rw__pin${isNew ? ' is-hot' : ''}" style="left:${pin.posX}%;top:${pin.posY}%" data-tip="${escapeHtml(tip)}" aria-label="${pinNum}: ${escapeHtml(tip)}"><span class="rw__pin-dot">${pinNum}</span></div>`;
+        })
+        .join('');
+
+      const itemsHtml = job.pins
+        .map((pin, idx) => {
+          const pinNum = idx + 1;
+          const isNew = idx === job.pins.length - 1;
+          const item = prodMap.get(pin.productId);
+          if (!item) return '';
+          const locItem = getLocalizedProduct({ ...item, id: item.slug }, lang);
+          const firstVar = item.variants.find((v) => v.stockQty > 0 && v.isAvailable) || item.variants[0];
+          const chosenMeta = firstVar
+            ? `${getLocalizedSizeLabel(firstVar.sizeLabel, lang)} · ${getLocalizedColorName(firstVar.colorName, lang)}`
+            : '';
+          return `
+            <li class="rw__item${isNew ? ' is-hot' : ''}">
+              <div class="rw__media">
+                <img src="${escapeHtml(item.primaryImageUrl)}" alt="${escapeHtml(locItem.name)}">
+                <span class="rw__num">${pinNum}</span>
+              </div>
+              <div class="rw__info">
+                <span class="rw__type">${escapeHtml(getLocalizedCategoryLabel(item.categorySlug, item.subCategory || item.categorySlug, lang))} · <span class="ltr-num">${escapeHtml(item.sku)}</span></span>
+                <span class="rw__name">${escapeHtml(locItem.name)}</span>
+                <div class="rw__price-row">
+                  <span class="rw__price ltr-num"><span>${fmtMoney(item.sellingPrice, cur)}</span></span>
+                  ${chosenMeta ? `<span class="rw__chosen">${escapeHtml(chosenMeta)}</span>` : ''}
+                </div>
+                <span class="op-pin-coord-chip ltr-num">${escapeHtml(t('owner.addPinPos'))}: ${pin.posX}% / ${pin.posY}%</span>
+              </div>
+              <span class="rw__add-dot" aria-hidden="true">+</span>
+            </li>
+          `;
+        })
+        .join('');
+
+      bodyMarkup = `
+        <div class="rw rw--still rw--list has-dividers op-rw-preview" style="--rw-c-stage:#ffffff;--rw-c-panel:#ffffff;--rw-c-text:#151413;--rw-c-muted:#66625c;--rw-c-accent:#0e0e0e;--rw-c-on-accent:#ffffff;--rw-c-line:#dcd8d0;--rw-thumb:74px;--rw-panel-pad:18px;--rw-hf:var(--font-heading--family, inherit);">
+          <div class="op-rw-preview-grid">
+            <div class="op-rw-preview-left">
+              <div class="op-rw-figure-frame">
+                <div class="rw__figure" style="--rw-ar:0.5625">
+                  <div class="rw__art">
+                    <img src="${escapeHtml(model?.image1080Url || model?.image640Url || '')}" alt="${escapeHtml(model?.name || '')}">
+                    <div class="rw__pins op-rw-pins-preview">${pinsHtml}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="rw__right op-rw-preview-right">
+              <div class="rw__panel-head">
+                <h4 class="rw__panel-title"><span class="ltr-num">${escapeHtml(model?.code || '')}</span> · ${escapeHtml(model?.name || '')}</h4>
+                <span class="rw__label">${escapeHtml(t('common.piecesCount', { count: job.pins.length }))}</span>
+              </div>
+              <ol class="rw__items op-rw-preview-items">${itemsHtml}</ol>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="pr-modal-backdrop" id="op-publish-preview-modal">
+        <div class="pr-modal pr-modal--preview" role="dialog" aria-modal="true" aria-label="${escapeHtml(t('owner.previewPublishTitle'))}">
+          <div class="pr-modal-head">
+            <h3>${escapeHtml(t('owner.previewPublishTitle'))}</h3>
+            <button type="button" class="pr-icon-close" id="op-preview-cancel" aria-label="${escapeHtml(t('common.close'))}"${this.publishingPreviewBusy ? ' disabled' : ''}>×</button>
+          </div>
+          <p class="pr-preview-notice" role="status">${escapeHtml(noticeMsg)}</p>
+          <div class="pr-preview-stage-scroll">
+            ${bodyMarkup}
+          </div>
+          ${this.publishPreviewError ? `<p class="pr-error" role="alert">${escapeHtml(this.publishPreviewError)}</p>` : ''}
+          <div class="pr-modal-foot pr-modal-foot--end">
+            <button type="button" class="pr-btn pr-btn--sec" id="op-preview-cancel"${this.publishingPreviewBusy ? ' disabled' : ''}>${escapeHtml(t('common.cancel'))}</button>
+            <button type="button" class="pr-btn pr-btn--pri" id="op-preview-confirm"${this.publishingPreviewBusy || !canConfirm ? ' disabled' : ''}>
+              ${escapeHtml(this.publishingPreviewBusy ? t('owner.publishingBtn') : t('owner.confirmPublishBtn'))}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderBgRemovalModal(): string {
+    const job = this.bgRemovalJob;
+    if (!job) return '';
+    const pct = Math.max(2, Math.min(100, Math.round(job.progress * 100)));
+    const stageClass =
+      job.stageBg === 'white'
+        ? 'op-bg-stage--white'
+        : job.stageBg === 'dark'
+        ? 'op-bg-stage--dark'
+        : 'op-bg-stage--checker';
+
+    return `
+      <div class="pr-modal-backdrop" id="op-bg-removal-modal">
+        <div class="pr-modal pr-modal--preview" role="dialog" aria-modal="true" aria-label="${escapeHtml(t('owner.bgRemovalTitle'))}">
+          <div class="pr-modal-head">
+            <h3>${escapeHtml(t('owner.bgRemovalTitle'))}</h3>
+            <button type="button" class="pr-icon-close" id="op-bg-close" aria-label="${escapeHtml(t('common.close'))}"${job.savingDecision ? ' disabled' : ''}>×</button>
+          </div>
+          <p class="pr-preview-notice">${escapeHtml(t('owner.bgRemovalSub'))}</p>
+          <div class="op-bg-meta-bar">
+            <span>${escapeHtml(t('owner.bgDownloadNote'))}</span>
+            ${
+              job.provider
+                ? `<strong class="op-model-mode-tag is-cutout">${escapeHtml(
+                    job.provider === 'webgpu' ? t('owner.bgProviderWebgpu') : t('owner.bgProviderWasm')
+                  )}${job.width && job.height ? ` · ${job.width}×${job.height}` : ''}</strong>`
+                : ''
+            }
+          </div>
+
+          <div class="op-bg-compare-grid">
+            <div class="op-bg-pane">
+              <div class="op-bg-pane-head">
+                <strong>${escapeHtml(t('owner.bgOriginalLabel'))}</strong>
+              </div>
+              <div class="op-bg-stage op-bg-stage--orig">
+                <img src="${escapeHtml(job.originalUrl)}" alt="${escapeHtml(t('owner.bgOriginalLabel'))}">
+              </div>
+            </div>
+
+            <div class="op-bg-pane">
+              <div class="op-bg-pane-head">
+                <strong>${escapeHtml(t('owner.bgCutoutLabel'))}</strong>
+                <div class="op-bg-bg-switcher" role="group" aria-label="Background inspection">
+                  <button type="button" id="op-bg-stage-checker" class="op-bg-bg-btn${job.stageBg === 'checker' ? ' is-active' : ''}">${escapeHtml(t('owner.bgPreviewBgChecker'))}</button>
+                  <button type="button" id="op-bg-stage-white" class="op-bg-bg-btn${job.stageBg === 'white' ? ' is-active' : ''}">${escapeHtml(t('owner.bgPreviewBgWhite'))}</button>
+                  <button type="button" id="op-bg-stage-dark" class="op-bg-bg-btn${job.stageBg === 'dark' ? ' is-active' : ''}">${escapeHtml(t('owner.bgPreviewBgDark'))}</button>
+                </div>
+              </div>
+              <div class="op-bg-stage ${stageClass}">
+                ${
+                  job.status === 'processing'
+                    ? `<div class="op-bg-progress-box">
+                        <strong id="op-bg-progress-msg">${escapeHtml(job.message || t('owner.bgProcessingMsg'))}</strong>
+                        <div class="op-bg-progress-track"><div id="op-bg-progress-fill" class="op-bg-progress-fill" style="width:${pct}%"></div></div>
+                        <span class="ltr-num" id="op-bg-progress-pct">${pct}%</span>
+                      </div>`
+                    : job.status === 'error' || !job.cutoutDataUrl
+                    ? `<div class="op-bg-progress-box">
+                        <p class="pr-error" role="alert">${escapeHtml(job.errorMessage || t('owner.bgFailedKeepSafe'))}</p>
+                        <p class="pr-sub">${escapeHtml(t('owner.bgFailedKeepSafe'))}</p>
+                        ${
+                          job.diagnosticDetails
+                            ? `<details class="op-bg-error-details">
+                                <summary>Error details</summary>
+                                <pre class="ltr-num">${escapeHtml(job.diagnosticDetails)}</pre>
+                              </details>`
+                            : ''
+                        }
+                      </div>`
+                    : `<img id="op-bg-cutout-img" src="${escapeHtml(job.cutoutDataUrl)}" alt="${escapeHtml(t('owner.bgCutoutLabel'))}">`
+                }
+              </div>
+            </div>
+          </div>
+
+          ${job.errorMessage && job.status === 'ready' ? `<p class="pr-error" role="alert">${escapeHtml(job.errorMessage)}</p>` : ''}
+
+          <div class="pr-modal-foot pr-modal-foot--split">
+            <button type="button" class="pr-btn pr-btn--sec" id="op-bg-retry"${job.status === 'processing' || job.savingDecision ? ' disabled' : ''}>${escapeHtml(t('owner.bgRetryBtn'))}</button>
+            <div class="op-model-draft-actions">
+              <button type="button" class="pr-btn pr-btn--sec" id="op-bg-keep-original"${job.savingDecision ? ' disabled' : ''}>${escapeHtml(t('owner.bgKeepOriginalBtn'))}</button>
+              <button type="button" class="pr-btn pr-btn--pri" id="op-bg-use-cutout"${job.status !== 'ready' || !job.cutoutDataUrl || job.savingDecision ? ' disabled' : ''}>${escapeHtml(job.savingDecision ? t('common.saving') : t('owner.bgUseCutoutBtn'))}</button>
+            </div>
+          </div>
+        </div>
       </div>
     `;
   }

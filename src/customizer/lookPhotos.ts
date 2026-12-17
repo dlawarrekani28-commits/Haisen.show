@@ -11,6 +11,7 @@ import type { CustomizerSlot, OutfitState, WornItemSelection } from './catalogAs
 export interface OnModelPhotoEntry {
   modelIndex: number;
   productId: string;
+  variantId?: number | null;
   colorName: string;
   assetType?: string;
   modelImageUrl: string;
@@ -34,30 +35,44 @@ export interface ResolvedStageVisual {
   primaryPhotoUrl: string;
   primaryAlt: string;
   activeLabel: string;
+  displayMode: 'on_model_photo' | 'ai_preview' | 'garment_flat' | 'default';
   matchedEntry: OnModelPhotoEntry | null;
   pendingPieces: PendingRenderPiece[];
 }
 
 export function getGarmentFlatImage(productId: string, defaultImage: string): string {
   const custom = getLiveRenderAssets().find(
-    (e) => e.productId === productId && e.garmentImageUrl
+    (e) => e.productId === productId && (e.garmentImageUrl || e.assetType === 'garment_flat')
   );
+  if (custom?.assetType === 'garment_flat' && custom.modelImageUrl) {
+    return custom.modelImageUrl;
+  }
   return custom?.garmentImageUrl || defaultImage;
 }
 
 export function getModelPhotoEntry(
   modelIndex: number,
   productId: string,
-  colorName?: string
+  colorName?: string,
+  variantId?: number | null
 ): OnModelPhotoEntry | null {
-  return (
-    getLiveRenderAssets().find(
+  const assets = getLiveRenderAssets().filter((e) => e.assetType !== '3d_glb');
+  if (variantId) {
+    const exactVar = assets.find(
       (entry) =>
-        entry.modelIndex === modelIndex &&
         entry.productId === productId &&
-        (!colorName || !entry.colorName || entry.colorName === colorName)
-    ) || null
+        entry.variantId === variantId &&
+        (entry.assetType === 'garment_flat' || entry.modelIndex === modelIndex)
+    );
+    if (exactVar) return exactVar;
+  }
+  const colorMatch = assets.find(
+    (entry) =>
+      entry.productId === productId &&
+      (entry.assetType === 'garment_flat' || entry.modelIndex === modelIndex) &&
+      (!colorName || !entry.colorName || entry.colorName.toLowerCase() === colorName.toLowerCase())
   );
+  return colorMatch || null;
 }
 
 export function hasAnyOnModelPhotoForModel(modelIndex: number, productId: string): boolean {
@@ -67,12 +82,19 @@ export function hasAnyOnModelPhotoForModel(modelIndex: number, productId: string
     return true;
   }
   return getLiveRenderAssets().some(
-    (entry) => entry.modelIndex === modelIndex && entry.productId === productId
+    (entry) =>
+      entry.assetType !== '3d_glb' &&
+      entry.productId === productId &&
+      (entry.assetType === 'garment_flat' || entry.modelIndex === modelIndex)
   );
 }
 
 export function getQuickTryJacketForModel(modelIndex: number): OnModelPhotoEntry | null {
-  return getLiveRenderAssets().find((entry) => entry.modelIndex === modelIndex) || null;
+  return (
+    getLiveRenderAssets().find(
+      (entry) => entry.assetType !== '3d_glb' && entry.modelIndex === modelIndex
+    ) || null
+  );
 }
 
 export function resolveStageVisual(modelIndex: number, outfit: OutfitState): ResolvedStageVisual {
@@ -84,6 +106,7 @@ export function resolveStageVisual(modelIndex: number, outfit: OutfitState): Res
   const codeNum = `0${modelIndex + 1}`;
 
   let primaryPhotoUrl = baseLook?.model1080 || baseLook?.model640 || '';
+  let displayMode: ResolvedStageVisual['displayMode'] = 'default';
   let activeLabel = baseLook && locLook
     ? lang === 'ar'
       ? `العارض ${codeNum} · ${locLook.name} — الإطلالة الأصلية للعرض`
@@ -115,19 +138,37 @@ export function resolveStageVisual(modelIndex: number, outfit: OutfitState): Res
   for (const slot of slotPriority) {
     const sel: WornItemSelection | undefined = outfit[slot];
     if (!sel) continue;
-    const match = getModelPhotoEntry(modelIndex, sel.productId, sel.color);
+    const prod = itemMap.get(sel.productId);
+    const matchedVar = prod?.variants.find(
+      (v) => v.o[0] === sel.size && v.o[1] === sel.color
+    );
+    const match = getModelPhotoEntry(modelIndex, sel.productId, sel.color, matchedVar?.id ?? null);
     if (match) {
       matchedEntry = match;
-      primaryPhotoUrl = match.modelImageUrl;
-      const prod = itemMap.get(sel.productId);
-      const prodName = prod ? getLocalizedProduct(prod, lang).name : match.caption;
-      const colName = getLocalizedColorName(sel.color, lang);
-      activeLabel =
-        lang === 'ar'
-          ? `العارض ${codeNum} يرتدي ${prodName} (${colName})`
-          : lang === 'ku'
-            ? `مۆدێلی ${codeNum} لەبەری کردووە: ${prodName} (${colName})`
-            : match.caption;
+      if (match.assetType === 'garment_flat') {
+        displayMode = 'garment_flat';
+        primaryPhotoUrl = match.modelImageUrl || match.garmentImageUrl || prod?.image || primaryPhotoUrl;
+        const prodName = prod ? getLocalizedProduct(prod, lang).name : match.caption;
+        const colName = getLocalizedColorName(sel.color, lang);
+        activeLabel =
+          match.caption ||
+          (lang === 'ar'
+            ? `${prodName} (${colName}) — صورة القطعة منفردة`
+            : lang === 'ku'
+              ? `${prodName} (${colName}) — وێنەی جل بە تەنها`
+              : `${prodName} (${colName}) — Clothing Image Only`);
+      } else {
+        displayMode = match.assetType === 'ai_preview' ? 'ai_preview' : 'on_model_photo';
+        primaryPhotoUrl = match.modelImageUrl;
+        const prodName = prod ? getLocalizedProduct(prod, lang).name : match.caption;
+        const colName = getLocalizedColorName(sel.color, lang);
+        activeLabel =
+          lang === 'ar'
+            ? `العارض ${codeNum} يرتدي ${prodName} (${colName})`
+            : lang === 'ku'
+              ? `مۆدێلی ${codeNum} لەبەری کردووە: ${prodName} (${colName})`
+              : match.caption || `Model ${codeNum} wearing ${prodName} (${colName})`;
+      }
       visibleIds = new Set(match.visibleProductIds);
       break;
     }
@@ -175,6 +216,10 @@ export function resolveStageVisual(modelIndex: number, outfit: OutfitState): Res
               : `On-model look photo currently photographed in ${photoColor}. Showing ${shownColor} product reference.`;
       }
 
+      const colorImg = item.images?.find(
+        (im) => im.colorName && im.colorName.toLowerCase() === sel.color.toLowerCase()
+      )?.url;
+
       pendingPieces.push({
         slot,
         productId: item.id,
@@ -182,7 +227,7 @@ export function resolveStageVisual(modelIndex: number, outfit: OutfitState): Res
         color: shownColor,
         colorHex: colorObj?.hex || '#444444',
         size: getLocalizedSizeLabel(sel.size, lang),
-        imageUrl: getGarmentFlatImage(item.id, item.image),
+        imageUrl: colorImg || getGarmentFlatImage(item.id, item.image),
         reason
       });
     }
@@ -192,6 +237,7 @@ export function resolveStageVisual(modelIndex: number, outfit: OutfitState): Res
     primaryPhotoUrl,
     primaryAlt: activeLabel,
     activeLabel,
+    displayMode,
     matchedEntry,
     pendingPieces
   };

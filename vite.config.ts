@@ -19,18 +19,29 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const rootDir = import.meta.dirname;
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const ortSrc = path.resolve(rootDir, 'node_modules/@huggingface/transformers/dist');
+          const ortDest = path.resolve(distDir, 'ort-wasm');
+          if (fs.existsSync(distDir) && fs.existsSync(ortSrc)) {
+            fs.mkdirSync(ortDest, {recursive: true});
+            for (const entry of fs.readdirSync(ortSrc)) {
+              if (entry.startsWith('ort-wasm')) {
+                fs.copyFileSync(path.join(ortSrc, entry), path.join(ortDest, entry));
+              }
+            }
           }
         },
       },
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

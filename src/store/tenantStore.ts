@@ -12,6 +12,7 @@ export interface LiveVariant {
 export interface LiveProductImage {
   url: string;
   colorName: string;
+  variantId?: number | null;
   alt: string;
   isPrimary: boolean;
 }
@@ -94,6 +95,7 @@ export interface LiveStoreInfo {
 export interface LiveRenderAsset {
   modelIndex: number;
   productId: string;
+  variantId?: number | null;
   colorName: string;
   assetType: string;
   modelImageUrl: string;

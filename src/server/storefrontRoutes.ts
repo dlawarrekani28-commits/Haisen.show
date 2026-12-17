@@ -723,6 +723,7 @@ export function createStorefrontRouter(): express.Router {
         db
           .select({
             productId: productImages.productId,
+            variantId: productImages.variantId,
             url: productImages.url,
             colorName: productImages.colorName,
             altText: productImages.altText,
@@ -776,6 +777,7 @@ export function createStorefrontRouter(): express.Router {
           .select({
             productId: garmentRenderAssets.productId,
             runwayModelId: garmentRenderAssets.runwayModelId,
+            variantId: garmentRenderAssets.variantId,
             colorName: garmentRenderAssets.colorName,
             assetType: garmentRenderAssets.assetType,
             assetUrl: garmentRenderAssets.assetUrl,
@@ -859,10 +861,11 @@ export function createStorefrontRouter(): express.Router {
             ? pImgs.map((im) => ({
                 url: im.url,
                 colorName: im.colorName,
+                variantId: im.variantId ?? null,
                 alt: im.altText || p.name,
                 isPrimary: im.isPrimary
               }))
-            : [{ url: p.primaryImageUrl, colorName: '', alt: p.name, isPrimary: true }],
+            : [{ url: p.primaryImageUrl, colorName: '', variantId: null, alt: p.name, isPrimary: true }],
           sizes: sizeSet.length ? sizeSet : ['One Size'],
           colors: Array.from(colorMap.entries()).map(([name, hex]) => ({ name, hex })),
           variants: formattedVars,
@@ -909,10 +912,11 @@ export function createStorefrontRouter(): express.Router {
       }));
 
       const renderAssets = renderRows
-        .filter((r) => prodIdToSlug.has(r.productId))
+        .filter((r) => prodIdToSlug.has(r.productId) && r.assetType !== '3d_glb')
         .map((r) => ({
           modelIndex: r.runwayModelId ? modelIdToIdx.get(r.runwayModelId) ?? 0 : 0,
           productId: prodIdToSlug.get(r.productId)!,
+          variantId: r.variantId ?? null,
           colorName: r.colorName,
           assetType: r.assetType,
           modelImageUrl: r.assetUrl,

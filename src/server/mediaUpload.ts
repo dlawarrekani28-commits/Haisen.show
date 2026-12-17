@@ -8,14 +8,14 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
 export const UPLOADS_ROOT = path.resolve(ROOT_DIR, 'uploads');
 
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB for high-resolution portraits & transparent PNGs
 
 interface DetectedMime {
   ext: 'jpg' | 'png' | 'webp';
   mime: string;
 }
 
-function detectImageMagicBytes(buf: Buffer): DetectedMime | null {
+export function detectImageMagicBytes(buf: Buffer): DetectedMime | null {
   if (buf.length < 12) return null;
   // JPEG: FF D8 FF
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
@@ -44,26 +44,21 @@ function detectImageMagicBytes(buf: Buffer): DetectedMime | null {
   return null;
 }
 
-export function saveShopMediaDataUrl(shopId: number, dataUrl: string): { url: string; mime: string } {
+export function saveShopMediaBuffer(
+  shopId: number,
+  buffer: Buffer,
+  prefix = ''
+): { url: string; mime: string } {
   if (!Number.isSafeInteger(shopId) || shopId <= 0) {
     throw new Error('Invalid shop identifier.');
   }
-  const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
-  if (!match) {
-    throw new Error('Only JPEG, PNG, or WEBP image uploads are supported.');
-  }
-  const base64Body = match[2];
-  if (!base64Body) {
-    throw new Error('Empty image payload.');
-  }
-  const buffer = Buffer.from(base64Body, 'base64');
   if (buffer.length === 0 || buffer.length > MAX_IMAGE_BYTES) {
-    throw new Error('Image must be under 4 MB.');
+    throw new Error('Image must be under 20 MB.');
   }
 
   const detected = detectImageMagicBytes(buffer);
   if (!detected) {
-    throw new Error('Invalid or corrupted image file header.');
+    throw new Error('Only valid JPEG, PNG, or WEBP image files are supported.');
   }
 
   const shopDir = path.resolve(UPLOADS_ROOT, 'shops', String(shopId));
@@ -72,7 +67,8 @@ export function saveShopMediaDataUrl(shopId: number, dataUrl: string): { url: st
   }
   fs.mkdirSync(shopDir, { recursive: true });
 
-  const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${detected.ext}`;
+  const safePrefix = prefix ? `${prefix.replace(/[^a-z0-9_-]/gi, '')}-` : '';
+  const fileName = `${safePrefix}${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${detected.ext}`;
   const targetFile = path.resolve(shopDir, fileName);
   if (!targetFile.startsWith(shopDir + path.sep)) {
     throw new Error('Invalid upload filename.');
@@ -83,6 +79,85 @@ export function saveShopMediaDataUrl(shopId: number, dataUrl: string): { url: st
     url: `/uploads/shops/${shopId}/${fileName}`,
     mime: detected.mime
   };
+}
+
+import { eq, inArray } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import { uploadedMedia } from '../db/schema.ts';
+
+export async function persistShopMediaBuffer(
+  shopId: number,
+  buffer: Buffer,
+  prefix = ''
+): Promise<{ url: string; mime: string }> {
+  const saved = saveShopMediaBuffer(shopId, buffer, prefix);
+  await db
+    .insert(uploadedMedia)
+    .values({
+      shopId,
+      urlPath: saved.url,
+      mimeType: saved.mime,
+      dataBase64: buffer.toString('base64')
+    })
+    .onConflictDoNothing();
+  return saved;
+}
+
+export function saveShopMediaDataUrl(shopId: number, dataUrl: string): { url: string; mime: string } {
+  const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+  if (!match) {
+    throw new Error('Only JPEG, PNG, or WEBP image uploads are supported.');
+  }
+  const base64Body = match[2];
+  if (!base64Body) {
+    throw new Error('Empty image payload.');
+  }
+  const buffer = Buffer.from(base64Body, 'base64');
+  return saveShopMediaBuffer(shopId, buffer);
+}
+
+export async function persistShopMediaDataUrl(
+  shopId: number,
+  dataUrl: string
+): Promise<{ url: string; mime: string }> {
+  const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+  if (!match) {
+    throw new Error('Only JPEG, PNG, or WEBP image uploads are supported.');
+  }
+  const base64Body = match[2];
+  if (!base64Body) {
+    throw new Error('Empty image payload.');
+  }
+  const buffer = Buffer.from(base64Body, 'base64');
+  return persistShopMediaBuffer(shopId, buffer);
+}
+
+export async function loadPersistedMediaByUrl(
+  urlPath: string
+): Promise<{ mimeType: string; buffer: Buffer } | null> {
+  try {
+    const [row] = await db
+      .select({ mimeType: uploadedMedia.mimeType, dataBase64: uploadedMedia.dataBase64 })
+      .from(uploadedMedia)
+      .where(eq(uploadedMedia.urlPath, urlPath))
+      .limit(1);
+    if (!row) return null;
+    return {
+      mimeType: row.mimeType,
+      buffer: Buffer.from(row.dataBase64, 'base64')
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function deletePersistedMediaByUrls(urls: string[]): Promise<void> {
+  if (!urls.length) return;
+  try {
+    await db.delete(uploadedMedia).where(inArray(uploadedMedia.urlPath, urls));
+  } catch {
+    // Non-fatal cleanup
+  }
 }
 
 export function sanitizePublicAssetUrl(raw: string): string {

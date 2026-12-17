@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UPLOADS_ROOT } from './src/server/mediaUpload.ts';
+import { loadPersistedMediaByUrl, UPLOADS_ROOT } from './src/server/mediaUpload.ts';
 import { createStorefrontRouter } from './src/server/storefrontRoutes.ts';
 import { createOwnerRouter } from './src/server/ownerRoutes.ts';
 import { createPlatformRouter } from './src/server/platformRoutes.ts';
@@ -13,17 +13,54 @@ import { createPlatformRouter } from './src/server/platformRoutes.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname);
-const PORT = Number(process.env['PORT']) || 3000;
+const cliPortIdx = process.argv.indexOf('--port');
+const cliPort = cliPortIdx !== -1 ? Number(process.argv[cliPortIdx + 1]) : 0;
+const PORT =
+  (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : 0) ||
+  Number(process.env['PORT']) ||
+  3000;
 
 async function createServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '7mb' }));
+  app.use(express.json({ limit: '30mb' }));
 
-  // Serve tenant-uploaded media cleanly in both dev & production
+  // Serve same-origin ONNX Runtime WASM runtime files (prevents Safari CDN stalls)
+  const devOrtDir = path.resolve(ROOT_DIR, 'node_modules', '@huggingface', 'transformers', 'dist');
+  const prodOrtDir = path.resolve(ROOT_DIR, 'dist', 'ort-wasm');
+  const ortDir = fs.existsSync(devOrtDir) ? devOrtDir : prodOrtDir;
+  if (fs.existsSync(ortDir)) {
+    app.use('/ort-wasm', express.static(ortDir, { maxAge: '7d' }));
+  }
+
+  // Serve tenant-uploaded media cleanly in both dev & production, with DB fallback
   fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
   app.use('/uploads', express.static(UPLOADS_ROOT, { maxAge: '7d' }));
+  app.get('/uploads/*', async (req: Request, res: Response) => {
+    const cleanPath = req.path.startsWith('/uploads/') ? req.path : '';
+    if (!cleanPath || cleanPath.includes('..')) {
+      res.status(404).end();
+      return;
+    }
+    const persisted = await loadPersistedMediaByUrl(cleanPath);
+    if (!persisted) {
+      res.status(404).end();
+      return;
+    }
+    try {
+      const diskTarget = path.resolve(UPLOADS_ROOT, cleanPath.slice('/uploads/'.length));
+      if (diskTarget.startsWith(UPLOADS_ROOT + path.sep)) {
+        fs.mkdirSync(path.dirname(diskTarget), { recursive: true });
+        fs.writeFileSync(diskTarget, persisted.buffer);
+      }
+    } catch {
+      // Serve directly from memory even if disk warm-up fails
+    }
+    res.setHeader('Content-Type', persisted.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.status(200).send(persisted.buffer);
+  });
 
   // Multi-tenant API layers
   app.use('/api', createStorefrontRouter());
@@ -33,9 +70,11 @@ async function createServer() {
   const isProd = process.env['NODE_ENV'] === 'production';
   if (!isProd) {
     const vite = await import('vite');
+    const hmrDisabled = process.env['DISABLE_HMR'] === 'true';
     const viteServer = await vite.createServer({
       server: {
         middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
         ws: { server: httpServer }
       },
       appType: 'custom'

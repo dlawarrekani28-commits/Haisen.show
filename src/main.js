@@ -823,6 +823,7 @@ class ProductModal {
     this.dialog = document.getElementById('product-dialog');
     this.closeBtn = document.getElementById('pd-close');
     this.imgEl = document.getElementById('pd-img');
+    this.thumbsEl = document.getElementById('pd-thumbs');
     this.metaEl = document.getElementById('pd-meta');
     this.titleEl = document.getElementById('pd-title');
     this.priceEl = document.getElementById('pd-price');
@@ -839,6 +840,7 @@ class ProductModal {
     this.currentItem = null;
     this.selectedColor = '';
     this.selectedSize = '';
+    this.activeImageUrl = '';
     this.quantity = 1;
 
     this.bindEvents();
@@ -924,10 +926,15 @@ class ProductModal {
     this.quantity = 1;
 
     const loc = getLocalizedProduct(item);
+    const gallery = Array.isArray(item.images) && item.images.length
+      ? item.images
+      : [{ url: item.image, colorName: '', variantId: null, alt: loc.name, isPrimary: true }];
+    this.activeImageUrl = gallery[0]?.url || item.image;
     if (this.imgEl) {
-      this.imgEl.src = item.image;
+      this.imgEl.src = this.activeImageUrl;
       this.imgEl.alt = loc.name;
     }
+    this.renderThumbs();
     if (this.metaEl) {
       this.metaEl.textContent = `${item.sku} · ${loc.subCategory || t('pd.categoryFallback')}`;
     }
@@ -938,6 +945,39 @@ class ProductModal {
 
     this.renderOptions();
     this.dialog.showModal();
+  }
+
+  renderThumbs() {
+    if (!this.thumbsEl || !this.currentItem) return;
+    const item = this.currentItem;
+    const loc = getLocalizedProduct(item);
+    const gallery = Array.isArray(item.images) && item.images.length
+      ? item.images
+      : [{ url: item.image, colorName: '', variantId: null, alt: loc.name, isPrimary: true }];
+    if (gallery.length <= 1) {
+      this.thumbsEl.hidden = true;
+      this.thumbsEl.innerHTML = '';
+      return;
+    }
+    this.thumbsEl.hidden = false;
+    this.thumbsEl.innerHTML = '';
+    gallery.forEach((im, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `pd-thumb${im.url === this.activeImageUrl ? ' is-on' : ''}`;
+      btn.setAttribute('aria-label', `${loc.name} ${idx + 1}`);
+      const img = document.createElement('img');
+      img.src = im.url;
+      img.alt = im.alt || loc.name;
+      img.loading = 'lazy';
+      btn.appendChild(img);
+      btn.addEventListener('click', () => {
+        this.activeImageUrl = im.url;
+        if (this.imgEl) this.imgEl.src = im.url;
+        this.renderThumbs();
+      });
+      this.thumbsEl.appendChild(btn);
+    });
   }
 
   renderOptions() {
@@ -961,7 +1001,7 @@ class ProductModal {
         input.checked = color.name === this.selectedColor;
         input.addEventListener('change', () => {
           this.selectedColor = color.name;
-          this.syncAvailability();
+          this.syncAvailability(true);
         });
 
         const chip = document.createElement('span');
@@ -992,7 +1032,7 @@ class ProductModal {
         input.checked = size === this.selectedSize;
         input.addEventListener('change', () => {
           this.selectedSize = size;
-          this.syncAvailability();
+          this.syncAvailability(true);
         });
 
         const span = document.createElement('span');
@@ -1004,10 +1044,10 @@ class ProductModal {
       }
     }
 
-    this.syncAvailability();
+    this.syncAvailability(false);
   }
 
-  syncAvailability() {
+  syncAvailability(switchVariantPhoto = false) {
     const item = this.currentItem;
     if (!item) return;
     if (this.colorNameEl) this.colorNameEl.textContent = getLocalizedColorName(this.selectedColor);
@@ -1038,6 +1078,21 @@ class ProductModal {
     const match = item.variants.find(
       (v) => isVariantStocked(v) && v.o[0] === this.selectedSize && v.o[1] === this.selectedColor
     );
+    if (switchVariantPhoto && Array.isArray(item.images) && item.images.length) {
+      const exactVar = item.variants.find(
+        (v) => v.o[0] === this.selectedSize && v.o[1] === this.selectedColor
+      );
+      const varImg =
+        (exactVar && item.images.find((im) => im.variantId === exactVar.id)) ||
+        item.images.find(
+          (im) => im.colorName && im.colorName.toLowerCase() === this.selectedColor.toLowerCase()
+        );
+      if (varImg?.url && varImg.url !== this.activeImageUrl) {
+        this.activeImageUrl = varImg.url;
+        if (this.imgEl) this.imgEl.src = varImg.url;
+        this.renderThumbs();
+      }
+    }
     if (match && typeof match.stockQty === 'number' && this.quantity > match.stockQty) {
       this.quantity = Math.max(1, match.stockQty);
       if (this.qtyValEl) this.qtyValEl.textContent = String(this.quantity);
@@ -1148,7 +1203,7 @@ class RunwaySection extends HTMLElement {
     this.setupClones();
     this.setupBodies();
     this.decodeImages();
-    this.probeFeet();
+    this.probeModelBounds();
     this.initPickers();
     this.initCursor();
     this.bindEvents();
@@ -1262,7 +1317,7 @@ class RunwaySection extends HTMLElement {
       this.setupClones();
       this.setupBodies();
       this.decodeImages();
-      this.probeFeet();
+      this.probeModelBounds();
     }
 
     this.hydrateFromCatalog();
@@ -1522,7 +1577,26 @@ class RunwaySection extends HTMLElement {
   decodeImages() {
     const imgs = this.querySelectorAll('img[data-model-image]');
     imgs.forEach((img) => {
-      const mark = () => img.classList.add('is-decoded');
+      const mark = () => {
+        img.classList.add('is-decoded');
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          const ar = clamp(img.naturalWidth / img.naturalHeight, 0.28, 1.05).toFixed(4);
+          const fig = img.closest('.rw__figure');
+          if (fig) fig.style.setProperty('--rw-ar', ar);
+          const modelEl = img.closest('[data-rw-model]');
+          if (modelEl && this.bodies?.length) {
+            const idx = modelEl.dataset.index;
+            let updated = false;
+            for (const b of this.bodies) {
+              if (String(b.look) === String(idx)) {
+                b.w = b.el.offsetWidth || b.w;
+                updated = true;
+              }
+            }
+            if (updated) this.renderAll();
+          }
+        }
+      };
       if (typeof img.decode === 'function') {
         img.decode().then(mark).catch(() => {
           if (img.naturalWidth > 0) mark();
@@ -1536,7 +1610,7 @@ class RunwaySection extends HTMLElement {
     });
   }
 
-  probeFeet() {
+  probeModelBounds() {
     for (const hero of this.heroes) {
       const src = hero.dataset.probe;
       const idx = hero.dataset.index;
@@ -1545,8 +1619,14 @@ class RunwaySection extends HTMLElement {
       img.crossOrigin = 'anonymous';
       img.onload = () => {
         try {
-          const w = 48;
-          const h = Math.max(1, Math.round((48 * img.naturalHeight) / img.naturalWidth));
+          const natW = img.naturalWidth;
+          const natH = img.naturalHeight;
+          const arVal = natW > 0 && natH > 0 ? clamp(natW / natH, 0.28, 1.05).toFixed(4) : '0.5625';
+          const heroFig = hero.querySelector('.rw__figure');
+          if (heroFig) heroFig.style.setProperty('--rw-ar', arVal);
+
+          const w = 64;
+          const h = Math.max(1, Math.round((w * natH) / Math.max(1, natW)));
           const canvas = document.createElement('canvas');
           canvas.width = w;
           canvas.height = h;
@@ -1554,12 +1634,23 @@ class RunwaySection extends HTMLElement {
           if (!ctx) return;
           ctx.drawImage(img, 0, 0, w, h);
           const data = ctx.getImageData(0, 0, w, h).data;
+
+          // Only apply alpha-based normalization on genuine transparent cutouts; keep opaque photos unscaled
+          const cornerAlphas = [
+            data[3],
+            data[(w - 1) * 4 + 3],
+            data[((h - 1) * w) * 4 + 3],
+            data[((h - 1) * w + (w - 1)) * 4 + 3]
+          ];
+          const hasTransparentBackdrop = cornerAlphas.some((a) => a <= 200);
+
+          let firstRow = 0;
           let lastRow = h - 1;
           let found = false;
-          for (let y = h - 1; y >= 0; y--) {
+          for (let y = 0; y < h; y++) {
             for (let x = 0; x < w; x++) {
-              if (data[(y * w + x) * 4 + 3] > 40) {
-                lastRow = y;
+              if (data[(y * w + x) * 4 + 3] > 32) {
+                firstRow = y;
                 found = true;
                 break;
               }
@@ -1567,16 +1658,44 @@ class RunwaySection extends HTMLElement {
             if (found) break;
           }
           if (!found) return;
-          const foot = clamp((h - 1 - lastRow) / h, 0, 0.4);
-          const val = foot.toFixed(4);
-          hero.style.setProperty('--rw-foot', val);
+
+          let foundBottom = false;
+          for (let y = h - 1; y >= firstRow; y--) {
+            for (let x = 0; x < w; x++) {
+              if (data[(y * w + x) * 4 + 3] > 32) {
+                lastRow = y;
+                foundBottom = true;
+                break;
+              }
+            }
+            if (foundBottom) break;
+          }
+
+          let footVal = '0';
+          let scaleVal = '1';
+          if (hasTransparentBackdrop) {
+            const foot = clamp((h - 1 - lastRow) / h, 0, 0.45);
+            const visFrac = Math.max(0.2, (lastRow - firstRow + 1) / h);
+            // Match reference HAISEN runway fills (~96.2%); leave existing ~94%..98% cutouts untouched
+            const hscale = visFrac >= 0.94 && visFrac <= 0.985 ? 1 : clamp(0.962 / visFrac, 0.95, 1.65);
+            footVal = foot.toFixed(4);
+            scaleVal = hscale.toFixed(4);
+          }
+
+          hero.style.setProperty('--rw-foot', footVal);
+          hero.style.setProperty('--rw-hscale', scaleVal);
           for (const b of this.bodies) {
             if (String(b.look) === String(idx)) {
-              b.el.style.setProperty('--rw-foot', val);
+              const bFig = b.el.querySelector('.rw__figure');
+              if (bFig) bFig.style.setProperty('--rw-ar', arVal);
+              b.el.style.setProperty('--rw-foot', footVal);
+              b.el.style.setProperty('--rw-hscale', scaleVal);
+              b.w = b.el.offsetWidth || b.w;
             }
           }
+          this.renderAll();
         } catch {
-          // silently keep offset 0 on tainted canvas
+          // silently keep defaults on tainted canvas
         }
       };
       img.src = src;
@@ -2540,11 +2659,14 @@ class RunwaySection extends HTMLElement {
     const modelWrap = this.lbStage.querySelector('.rw__lb-model');
     if (!modelWrap) return;
     const sr = this.lbStage.getBoundingClientRect();
-    const h = Math.max(160, Math.round(Math.min(sr.height, sr.width / 0.5625)));
+    const fig = modelWrap.querySelector('.rw__figure');
+    const arRaw = fig ? parseFloat(fig.style.getPropertyValue('--rw-ar') || '0.5625') : 0.5625;
+    const ar = Number.isFinite(arRaw) && arRaw > 0.2 ? arRaw : 0.5625;
+    const h = Math.max(160, Math.round(Math.min(sr.height, sr.width / ar)));
     modelWrap.style.setProperty('--rw-model-h', `${h}px`);
     const img = modelWrap.querySelector('img[data-model-image]');
     if (img) {
-      img.sizes = `${Math.round(h * 0.5625)}px`;
+      img.sizes = `${Math.round(h * ar)}px`;
     }
   }
 
@@ -2587,6 +2709,8 @@ class RunwaySection extends HTMLElement {
 
     const foot = hero.style.getPropertyValue('--rw-foot');
     if (foot) wrapper.style.setProperty('--rw-foot', foot);
+    const hscale = hero.style.getPropertyValue('--rw-hscale');
+    if (hscale) wrapper.style.setProperty('--rw-hscale', hscale);
 
     this.lbStage.appendChild(wrapper);
     this.layoutLightboxModel();

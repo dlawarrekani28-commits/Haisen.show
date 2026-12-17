@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import type { Response } from 'express';
-import { and, asc, desc, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lte, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   customers,
@@ -32,7 +34,12 @@ import {
   verifyPassword,
   type AuthedRequest
 } from './auth.ts';
-import { sanitizePublicAssetUrl, saveShopMediaDataUrl } from './mediaUpload.ts';
+import {
+  deletePersistedMediaByUrls,
+  persistShopMediaDataUrl,
+  sanitizePublicAssetUrl,
+  UPLOADS_ROOT
+} from './mediaUpload.ts';
 import { attachOwnerRetailRoutes, resolveDateRange } from './ownerRetailRoutes.ts';
 import {
   ensureShopInitialized,
@@ -40,6 +47,7 @@ import {
   transitionOrderLifecycle
 } from './retailEngine.ts';
 import { ensureFlagshipSeeded } from './seedFlagship.ts';
+import { generateVirtualTryOnPreview, VirtualTryOnError } from './virtualTryOn.ts';
 
 // Simple in-memory login throttle per IP + username
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -69,6 +77,25 @@ function parseIntId(raw: unknown): number | null {
   const n = Number(raw);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
+
+function normalizeSearchText(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ك/g, 'ک')
+    .replace(/[يىئ]/g, 'ی');
+}
+
+const CATEGORY_SEARCH_ALIASES: Record<string, string[]> = {
+  jackets: ['jackets', 'السترات', 'سترات', 'جاكيت', 'چاکەت', 'چاکەتەکان'],
+  tops: ['tops', 'القمصان والبلوزات', 'قمصان', 'بلوزات', 'تیشێرت و بلوز', 'تیشێرت'],
+  pants: ['pants', 'البناطيل', 'بناطيل', 'بنطلون', 'پانتۆڵ', 'پانتۆڵەکان'],
+  shoes: ['shoes', 'الأحذية', 'احذية', 'حذاء', 'پێڵاو', 'پێڵاوەکان'],
+  accessories: ['accessories', 'الإكسسوارات', 'اكسسوارات', 'ئیکسسوارات'],
+  more: ['more', 'المزيد', 'زیاتر']
+};
 
 async function getShopCurrencyMeta(shopId: number): Promise<{ currency: string; factor: number; decimals: number }> {
   const [row] = await db
@@ -592,7 +619,7 @@ export function createOwnerRouter(): express.Router {
   });
 
   // Upload product/model image confined to this shopId
-  router.post('/media', (req: AuthedRequest, res: Response) => {
+  router.post('/media', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
       const body = (req.body || {}) as Record<string, unknown>;
@@ -601,7 +628,7 @@ export function createOwnerRouter(): express.Router {
         res.status(400).json({ error: 'Image dataUrl is required.' });
         return;
       }
-      const saved = saveShopMediaDataUrl(shopId, dataUrl);
+      const saved = await persistShopMediaDataUrl(shopId, dataUrl);
       res.status(201).json({ ok: true, url: saved.url, mime: saved.mime });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to upload image.';
@@ -609,12 +636,30 @@ export function createOwnerRouter(): express.Router {
     }
   });
 
-  // Owner Products CRUD (Includes private wholesaleCostCents, multi-bucket stock, CSV import/export, safe archive)
+  // Record client-side AI background-removal failure diagnostics for troubleshooting
+  router.post('/bg-diagnostics', (req: AuthedRequest, res: Response) => {
+    const shopId = req.owner!.shopId;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const stage = String(body['stage'] || 'unknown').slice(0, 64);
+    const errorMessage = String(body['errorMessage'] || '').slice(0, 500);
+    const userAgent = String(body['userAgent'] || req.headers['user-agent'] || '').slice(0, 260);
+    const diagnostics = Array.isArray(body['diagnostics']) ? body['diagnostics'].slice(0, 24) : [];
+    console.error('[HAISEN BG DIAGNOSTIC]', JSON.stringify({
+      shopId,
+      stage,
+      errorMessage,
+      userAgent,
+      diagnostics
+    }));
+    res.status(202).json({ ok: true });
+  });
+
+  // Owner Products CRUD (Includes private wholesaleCostCents, multi-bucket stock, search/filter/sort, safe archive)
   router.get('/products', async (req: AuthedRequest, res: Response) => {
     try {
       const shopId = req.owner!.shopId;
       await ensureShopInitialized(shopId);
-      const [meta, cats, prodRows, imgRows, varRows] = await Promise.all([
+      const [meta, cats, prodRows, imgRows, varRows, ordRefRows, poRefRows, movRefRows, retRefRows] = await Promise.all([
         getShopCurrencyMeta(shopId),
         db
           .select()
@@ -635,8 +680,20 @@ export function createOwnerRouter(): express.Router {
           .select()
           .from(productVariants)
           .where(eq(productVariants.shopId, shopId))
-          .orderBy(asc(productVariants.sortOrder), asc(productVariants.id))
+          .orderBy(asc(productVariants.sortOrder), asc(productVariants.id)),
+        db.selectDistinct({ productId: orderItems.productId }).from(orderItems).where(eq(orderItems.shopId, shopId)),
+        db.selectDistinct({ productId: purchaseOrderItems.productId }).from(purchaseOrderItems).where(eq(purchaseOrderItems.shopId, shopId)),
+        db
+          .selectDistinct({ productId: inventoryMovements.productId })
+          .from(inventoryMovements)
+          .where(and(eq(inventoryMovements.shopId, shopId), ne(inventoryMovements.movementType, 'initial_stock'))),
+        db.selectDistinct({ productId: returnItems.productId }).from(returnItems).where(eq(returnItems.shopId, shopId))
       ]);
+
+      const historyIds = new Set<number>();
+      for (const r of [...ordRefRows, ...poRefRows, ...movRefRows, ...retRefRows]) {
+        if (r.productId) historyIds.add(r.productId);
+      }
 
       const imgsByProd = new Map<number, typeof imgRows>();
       for (const img of imgRows) {
@@ -653,72 +710,156 @@ export function createOwnerRouter(): express.Router {
       }
 
       const toAmt = (v: number) => Number((v / meta.factor).toFixed(meta.decimals));
+      const catLabelBySlug = new Map<string, string>(cats.map((c) => [c.slug, c.label]));
+      const brandSet = new Set<string>();
+
+      const allMapped = prodRows.map((p) => {
+        if (p.brandLabel?.trim()) brandSet.add(p.brandLabel.trim());
+        const pVars = varsByProd.get(p.id) || [];
+        const pImgs = imgsByProd.get(p.id) || [];
+        const totalStock = pVars.reduce((s, v) => s + (v.isAvailable ? v.stockQty : 0), 0);
+        const hasLowVariant = pVars.some((v) => {
+          const minLvl = Math.max(1, v.minStockLevel || p.minStockLevel || 3);
+          return v.isAvailable && v.stockQty > 0 && v.stockQty <= minLvl;
+        });
+        return {
+          id: p.id,
+          slug: p.slug,
+          sku: p.sku,
+          barcode: p.barcode || '',
+          name: p.name,
+          nameAr: p.nameAr || '',
+          nameKu: p.nameKu || '',
+          categorySlug: p.categorySlug,
+          subCategory: p.subCategory,
+          brandLabel: p.brandLabel || '',
+          badge: p.badge,
+          description: p.description,
+          descriptionAr: p.descriptionAr || '',
+          descriptionKu: p.descriptionKu || '',
+          sellingPrice: toAmt(p.sellingPriceCents),
+          wholesaleCost: typeof p.wholesaleCostCents === 'number' ? toAmt(p.wholesaleCostCents) : null,
+          minStockLevel: p.minStockLevel,
+          isFeatured: p.isFeatured,
+          isNewArrival: p.isNewArrival,
+          discountPercent: p.discountPercent,
+          isArchived: p.isArchived,
+          hasHistory: historyIds.has(p.id),
+          primaryImageUrl: p.primaryImageUrl,
+          images: pImgs.map((im) => ({
+            id: im.id,
+            url: im.url,
+            colorName: im.colorName,
+            variantId: im.variantId ?? null,
+            altText: im.altText,
+            sortOrder: im.sortOrder,
+            isPrimary: im.isPrimary
+          })),
+          variants: pVars.map((v) => ({
+            id: v.id,
+            sizeLabel: v.sizeLabel,
+            colorName: v.colorName,
+            colorHex: v.colorHex,
+            variantSku: v.variantSku,
+            barcode: v.barcode || '',
+            stockQty: v.stockQty,
+            onHandQty: v.onHandQty,
+            reservedQty: v.reservedQty,
+            incomingQty: v.incomingQty,
+            damagedQty: v.damagedQty,
+            returnedInspectQty: v.returnedInspectQty,
+            minStockLevel: v.minStockLevel,
+            cost: typeof v.costCents === 'number' ? toAmt(v.costCents) : null,
+            sellingPrice: typeof v.sellingPriceCents === 'number' ? toAmt(v.sellingPriceCents) : null,
+            avgCost: toAmt(v.avgCostCents || v.costCents || p.wholesaleCostCents || 0),
+            isAvailable: v.isAvailable
+          })),
+          isAvailable: p.isAvailable,
+          publicationStatus: p.publicationStatus,
+          totalStock,
+          hasLowVariant,
+          physicalStock: pVars.reduce((s, v) => s + v.onHandQty, 0),
+          reservedStock: pVars.reduce((s, v) => s + v.reservedQty, 0),
+          incomingStock: pVars.reduce((s, v) => s + v.incomingQty, 0),
+          damagedStock: pVars.reduce((s, v) => s + v.damagedQty, 0),
+          returnedInspectStock: pVars.reduce((s, v) => s + v.returnedInspectQty, 0),
+          createdAt: p.createdAt.toISOString(),
+          updatedAt: p.updatedAt.toISOString()
+        };
+      });
+
+      const qNorm = normalizeSearchText(req.query['q']);
+      const categoryFilter = typeof req.query['category'] === 'string' ? req.query['category'].trim() : 'all';
+      const brandFilter = typeof req.query['brand'] === 'string' ? req.query['brand'].trim().toLowerCase() : 'all';
+      const stockFilter = typeof req.query['stockStatus'] === 'string' ? req.query['stockStatus'].trim() : 'all';
+      const pubFilter = typeof req.query['pubStatus'] === 'string' ? req.query['pubStatus'].trim() : '';
+      const sortParam = typeof req.query['sort'] === 'string' ? req.query['sort'].trim() : '';
+      const langParam = req.query['lang'] === 'ar' || req.query['lang'] === 'ku' ? req.query['lang'] : 'en';
+
+      let result = allMapped.filter((p) => {
+        if (pubFilter === 'published' && (p.isArchived || p.publicationStatus !== 'published')) return false;
+        if (pubFilter === 'unpublished' && (p.isArchived || p.publicationStatus === 'published')) return false;
+        if (pubFilter === 'draft' && (p.isArchived || p.publicationStatus !== 'draft')) return false;
+        if (pubFilter === 'archived' && !p.isArchived && p.publicationStatus !== 'archived') return false;
+        if (pubFilter === 'all' && p.isArchived && req.query['includeArchived'] !== 'true') return false;
+
+        if (categoryFilter && categoryFilter !== 'all' && p.categorySlug !== categoryFilter) return false;
+        if (brandFilter && brandFilter !== 'all' && p.brandLabel.trim().toLowerCase() !== brandFilter) return false;
+
+        if (stockFilter === 'in_stock' && (p.isArchived || !p.isAvailable || p.totalStock <= 0)) return false;
+        if (stockFilter === 'low_stock' && (p.isArchived || !p.hasLowVariant)) return false;
+        if (stockFilter === 'out_of_stock' && (p.isArchived || (p.totalStock > 0 && p.isAvailable))) return false;
+
+        if (qNorm) {
+          const catAliases = CATEGORY_SEARCH_ALIASES[p.categorySlug] || [];
+          const catLabel = catLabelBySlug.get(p.categorySlug) || '';
+          const haystack = [
+            p.name,
+            p.nameAr,
+            p.nameKu,
+            p.sku,
+            p.barcode,
+            p.brandLabel,
+            p.categorySlug,
+            catLabel,
+            ...catAliases,
+            p.subCategory,
+            p.slug,
+            String(p.id),
+            `#${p.id}`,
+            ...p.variants.flatMap((v) => [v.variantSku, v.barcode, v.sizeLabel, v.colorName])
+          ]
+            .map(normalizeSearchText)
+            .join(' ');
+          if (!haystack.includes(qNorm)) return false;
+        }
+        return true;
+      });
+
+      const getSortName = (item: (typeof allMapped)[number]) =>
+        langParam === 'ar' ? item.nameAr || item.name : langParam === 'ku' ? item.nameKu || item.name : item.name;
+
+      if (sortParam === 'newest') {
+        result = [...result].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || b.id - a.id);
+      } else if (sortParam === 'oldest') {
+        result = [...result].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() || a.id - b.id);
+      } else if (sortParam === 'name_asc') {
+        result = [...result].sort((a, b) => getSortName(a).localeCompare(getSortName(b)));
+      } else if (sortParam === 'price_desc') {
+        result = [...result].sort((a, b) => b.sellingPrice - a.sellingPrice || b.id - a.id);
+      } else if (sortParam === 'price_asc') {
+        result = [...result].sort((a, b) => a.sellingPrice - b.sellingPrice || a.id - b.id);
+      } else if (sortParam === 'stock_desc') {
+        result = [...result].sort((a, b) => b.totalStock - a.totalStock || b.id - a.id);
+      } else if (sortParam === 'stock_asc') {
+        result = [...result].sort((a, b) => a.totalStock - b.totalStock || a.id - b.id);
+      }
 
       res.json({
         categories: cats,
-        products: prodRows.map((p) => {
-          const pVars = varsByProd.get(p.id) || [];
-          const pImgs = imgsByProd.get(p.id) || [];
-          return {
-            id: p.id,
-            slug: p.slug,
-            sku: p.sku,
-            barcode: p.barcode || '',
-            name: p.name,
-            nameAr: p.nameAr || '',
-            nameKu: p.nameKu || '',
-            categorySlug: p.categorySlug,
-            subCategory: p.subCategory,
-            brandLabel: p.brandLabel || '',
-            badge: p.badge,
-            description: p.description,
-            descriptionAr: p.descriptionAr || '',
-            descriptionKu: p.descriptionKu || '',
-            sellingPrice: toAmt(p.sellingPriceCents),
-            wholesaleCost: typeof p.wholesaleCostCents === 'number' ? toAmt(p.wholesaleCostCents) : null,
-            minStockLevel: p.minStockLevel,
-            isFeatured: p.isFeatured,
-            isNewArrival: p.isNewArrival,
-            discountPercent: p.discountPercent,
-            isArchived: p.isArchived,
-            primaryImageUrl: p.primaryImageUrl,
-            images: pImgs.map((im) => ({
-              id: im.id,
-              url: im.url,
-              colorName: im.colorName,
-              altText: im.altText,
-              isPrimary: im.isPrimary
-            })),
-            variants: pVars.map((v) => ({
-              id: v.id,
-              sizeLabel: v.sizeLabel,
-              colorName: v.colorName,
-              colorHex: v.colorHex,
-              variantSku: v.variantSku,
-              barcode: v.barcode || '',
-              stockQty: v.stockQty,
-              onHandQty: v.onHandQty,
-              reservedQty: v.reservedQty,
-              incomingQty: v.incomingQty,
-              damagedQty: v.damagedQty,
-              returnedInspectQty: v.returnedInspectQty,
-              minStockLevel: v.minStockLevel,
-              cost: typeof v.costCents === 'number' ? toAmt(v.costCents) : null,
-              sellingPrice: typeof v.sellingPriceCents === 'number' ? toAmt(v.sellingPriceCents) : null,
-              avgCost: toAmt(v.avgCostCents || v.costCents || p.wholesaleCostCents || 0),
-              isAvailable: v.isAvailable
-            })),
-            isAvailable: p.isAvailable,
-            publicationStatus: p.publicationStatus,
-            totalStock: pVars.reduce((s, v) => s + (v.isAvailable ? v.stockQty : 0), 0),
-            physicalStock: pVars.reduce((s, v) => s + v.onHandQty, 0),
-            reservedStock: pVars.reduce((s, v) => s + v.reservedQty, 0),
-            incomingStock: pVars.reduce((s, v) => s + v.incomingQty, 0),
-            damagedStock: pVars.reduce((s, v) => s + v.damagedQty, 0),
-            returnedInspectStock: pVars.reduce((s, v) => s + v.returnedInspectQty, 0),
-            updatedAt: p.updatedAt.toISOString()
-          };
-        })
+        brands: Array.from(brandSet).sort((a, b) => a.localeCompare(b)),
+        totalCatalogCount: allMapped.length,
+        products: result.map(({ hasLowVariant: _hlv, ...rest }) => rest)
       });
     } catch (err) {
       console.error('Owner products fetch error:', err);
@@ -919,20 +1060,32 @@ export function createOwnerRouter(): express.Router {
       const rawImages = Array.isArray(body['images']) ? body['images'] : [];
       const cleanImages = rawImages
         .map((im) => {
+          const obj = im && typeof im === 'object' ? (im as Record<string, unknown>) : null;
           const url =
             typeof im === 'string'
               ? sanitizePublicAssetUrl(im)
-              : im && typeof im === 'object' && typeof (im as Record<string, unknown>)['url'] === 'string'
-              ? sanitizePublicAssetUrl(String((im as Record<string, unknown>)['url']))
+              : obj && typeof obj['url'] === 'string'
+              ? sanitizePublicAssetUrl(String(obj['url']))
               : '';
           const colorName =
-            im && typeof im === 'object' && typeof (im as Record<string, unknown>)['colorName'] === 'string'
-              ? String((im as Record<string, unknown>)['colorName']).trim().slice(0, 40)
+            obj && typeof obj['colorName'] === 'string'
+              ? String(obj['colorName']).trim().slice(0, 40)
               : '';
-          return url ? { url, colorName } : null;
+          const variantIndexRaw = obj && obj['variantIndex'] !== undefined ? Number(obj['variantIndex']) : -1;
+          const variantIndex = Number.isInteger(variantIndexRaw) && variantIndexRaw >= 0 ? variantIndexRaw : null;
+          const isPrimary = Boolean(obj && obj['isPrimary'] === true);
+          return url ? { url, colorName, variantIndex, isPrimary } : null;
         })
-        .filter((x): x is { url: string; colorName: string } => x !== null)
+        .filter(
+          (x): x is { url: string; colorName: string; variantIndex: number | null; isPrimary: boolean } =>
+            x !== null
+        )
         .slice(0, 12);
+      const primaryIdxFound = cleanImages.findIndex((im) => im.isPrimary);
+      if (primaryIdxFound > 0) {
+        const [pri] = cleanImages.splice(primaryIdxFound, 1);
+        cleanImages.unshift(pri);
+      }
 
       const primaryImageInput =
         typeof body['primaryImageUrl'] === 'string' ? sanitizePublicAssetUrl(body['primaryImageUrl']) : '';
@@ -1046,20 +1199,6 @@ export function createOwnerRouter(): express.Router {
           })
           .returning();
 
-        const imagesToInsert =
-          cleanImages.length > 0 ? cleanImages : [{ url: primaryImageUrl, colorName: '' }];
-        await tx.insert(productImages).values(
-          imagesToInsert.map((im, idx) => ({
-            shopId,
-            productId: prod.id,
-            url: im.url,
-            colorName: im.colorName,
-            altText: name,
-            sortOrder: idx,
-            isPrimary: idx === 0
-          }))
-        );
-
         const insertedVars = await tx
           .insert(productVariants)
           .values(
@@ -1089,6 +1228,27 @@ export function createOwnerRouter(): express.Router {
             })
           )
           .returning();
+
+        const imagesToInsert =
+          cleanImages.length > 0
+            ? cleanImages
+            : [{ url: primaryImageUrl, colorName: '', variantIndex: null, isPrimary: true }];
+        await tx.insert(productImages).values(
+          imagesToInsert.map((im, idx) => {
+            const linkedVar =
+              im.variantIndex !== null && insertedVars[im.variantIndex] ? insertedVars[im.variantIndex] : null;
+            return {
+              shopId,
+              productId: prod.id,
+              variantId: linkedVar ? linkedVar.id : null,
+              url: im.url,
+              colorName: im.colorName || (linkedVar ? linkedVar.colorName : ''),
+              altText: name,
+              sortOrder: idx,
+              isPrimary: idx === 0
+            };
+          })
+        );
 
         for (const iv of insertedVars) {
           if (iv.onHandQty > 0) {
@@ -1234,48 +1394,7 @@ export function createOwnerRouter(): express.Router {
           .set(updates)
           .where(and(eq(products.id, productId), eq(products.shopId, shopId)));
 
-        if (Array.isArray(body['images'])) {
-          const cleanImages = body['images']
-            .map((im) => {
-              const url =
-                typeof im === 'string'
-                  ? sanitizePublicAssetUrl(im)
-                  : im && typeof im === 'object' && typeof (im as Record<string, unknown>)['url'] === 'string'
-                  ? sanitizePublicAssetUrl(String((im as Record<string, unknown>)['url']))
-                  : '';
-              const colorName =
-                im && typeof im === 'object' && typeof (im as Record<string, unknown>)['colorName'] === 'string'
-                  ? String((im as Record<string, unknown>)['colorName']).trim().slice(0, 40)
-                  : '';
-              return url ? { url, colorName } : null;
-            })
-            .filter((x): x is { url: string; colorName: string } => x !== null)
-            .slice(0, 12);
-
-          if (cleanImages.length > 0) {
-            await tx
-              .delete(productImages)
-              .where(and(eq(productImages.productId, productId), eq(productImages.shopId, shopId)));
-            await tx.insert(productImages).values(
-              cleanImages.map((im, idx) => ({
-                shopId,
-                productId,
-                url: im.url,
-                colorName: im.colorName,
-                altText: updates.name || existing.name,
-                sortOrder: idx,
-                isPrimary: idx === 0
-              }))
-            );
-            if (!updates.primaryImageUrl) {
-              await tx
-                .update(products)
-                .set({ primaryImageUrl: cleanImages[0].url })
-                .where(and(eq(products.id, productId), eq(products.shopId, shopId)));
-            }
-          }
-        }
-
+        const varIdByIndex = new Map<number, { id: number; colorName: string }>();
         if (Array.isArray(body['variants'])) {
           for (let idx = 0; idx < body['variants'].length; idx++) {
             const rv = body['variants'][idx];
@@ -1313,6 +1432,8 @@ export function createOwnerRouter(): express.Router {
                 )
                 .for('update');
               if (!curVar) continue;
+
+              varIdByIndex.set(idx, { id: curVar.id, colorName });
 
               const prevOnHand = curVar.onHandQty === 0 && curVar.reservedQty === 0 && curVar.stockQty > 0
                 ? curVar.stockQty
@@ -1398,6 +1519,10 @@ export function createOwnerRouter(): express.Router {
                 })
                 .returning();
 
+              if (insVar) {
+                varIdByIndex.set(idx, { id: insVar.id, colorName: insVar.colorName });
+              }
+
               if (targetAvailQty > 0 && insVar) {
                 await recordInventoryMovement(tx, {
                   shopId,
@@ -1416,6 +1541,81 @@ export function createOwnerRouter(): express.Router {
                 });
               }
             }
+          }
+        }
+
+        if (Array.isArray(body['images'])) {
+          const ownedProdVars = await tx
+            .select({ id: productVariants.id, colorName: productVariants.colorName })
+            .from(productVariants)
+            .where(and(eq(productVariants.productId, productId), eq(productVariants.shopId, shopId)));
+          const ownedVarMap = new Map(ownedProdVars.map((v) => [v.id, v]));
+
+          const cleanImages = body['images']
+            .map((im) => {
+              const obj = im && typeof im === 'object' ? (im as Record<string, unknown>) : null;
+              const url =
+                typeof im === 'string'
+                  ? sanitizePublicAssetUrl(im)
+                  : obj && typeof obj['url'] === 'string'
+                  ? sanitizePublicAssetUrl(String(obj['url']))
+                  : '';
+              const colorName =
+                obj && typeof obj['colorName'] === 'string'
+                  ? String(obj['colorName']).trim().slice(0, 40)
+                  : '';
+              const reqVarId = obj ? parseIntId(obj['variantId']) : null;
+              const reqVarIdx =
+                obj && obj['variantIndex'] !== undefined && Number.isInteger(Number(obj['variantIndex']))
+                  ? Number(obj['variantIndex'])
+                  : -1;
+              const resolvedVar =
+                (reqVarId && ownedVarMap.has(reqVarId) ? ownedVarMap.get(reqVarId) : null) ||
+                (reqVarIdx >= 0 ? varIdByIndex.get(reqVarIdx) || null : null);
+              const isPrimary = Boolean(obj && obj['isPrimary'] === true);
+              return url
+                ? {
+                    url,
+                    colorName: colorName || resolvedVar?.colorName || '',
+                    variantId: resolvedVar?.id ?? null,
+                    isPrimary
+                  }
+                : null;
+            })
+            .filter(
+              (
+                x
+              ): x is { url: string; colorName: string; variantId: number | null; isPrimary: boolean } =>
+                x !== null
+            )
+            .slice(0, 12);
+
+          const primaryIdxFound = cleanImages.findIndex((im) => im.isPrimary);
+          if (primaryIdxFound > 0) {
+            const [pri] = cleanImages.splice(primaryIdxFound, 1);
+            cleanImages.unshift(pri);
+          }
+
+          if (cleanImages.length > 0) {
+            await tx
+              .delete(productImages)
+              .where(and(eq(productImages.productId, productId), eq(productImages.shopId, shopId)));
+            await tx.insert(productImages).values(
+              cleanImages.map((im, idx) => ({
+                shopId,
+                productId,
+                variantId: im.variantId,
+                url: im.url,
+                colorName: im.colorName,
+                altText: updates.name || existing.name,
+                sortOrder: idx,
+                isPrimary: idx === 0
+              }))
+            );
+            await tx
+              .update(products)
+              .set({ primaryImageUrl: cleanImages[0].url })
+              .where(and(eq(products.id, productId), eq(products.shopId, shopId)));
           }
         }
       });
@@ -1462,7 +1662,13 @@ export function createOwnerRouter(): express.Router {
         db
           .select({ id: inventoryMovements.id })
           .from(inventoryMovements)
-          .where(and(eq(inventoryMovements.shopId, shopId), eq(inventoryMovements.productId, productId)))
+          .where(
+            and(
+              eq(inventoryMovements.shopId, shopId),
+              eq(inventoryMovements.productId, productId),
+              ne(inventoryMovements.movementType, 'initial_stock')
+            )
+          )
           .limit(1),
         db
           .select({ id: returnItems.id })
@@ -1482,12 +1688,76 @@ export function createOwnerRouter(): express.Router {
             updatedAt: new Date()
           })
           .where(and(eq(products.id, productId), eq(products.shopId, shopId)));
-        res.json({ ok: true, archived: true, productId });
+        res.json({
+          ok: true,
+          archived: true,
+          hasHistory: ordRef.length > 0 || poRef.length > 0 || movRef.length > 0 || retRef.length > 0,
+          productId
+        });
         return;
       }
 
-      await db.delete(products).where(and(eq(products.id, productId), eq(products.shopId, shopId)));
-      res.json({ ok: true, deletedId: productId });
+      // Collect uploaded image URLs tied to this product before cascade deletion
+      const [prodImgs, prodAssets] = await Promise.all([
+        db
+          .select({ url: productImages.url })
+          .from(productImages)
+          .where(and(eq(productImages.shopId, shopId), eq(productImages.productId, productId))),
+        db
+          .select({ assetUrl: garmentRenderAssets.assetUrl, secondaryUrl: garmentRenderAssets.secondaryUrl })
+          .from(garmentRenderAssets)
+          .where(and(eq(garmentRenderAssets.shopId, shopId), eq(garmentRenderAssets.productId, productId)))
+      ]);
+
+      const candidateUrls = new Set<string>();
+      const uploadPrefix = `/uploads/shops/${shopId}/`;
+      for (const u of [
+        existing.primaryImageUrl,
+        ...prodImgs.map((i) => i.url),
+        ...prodAssets.flatMap((a) => [a.assetUrl, a.secondaryUrl])
+      ]) {
+        if (u && u.startsWith(uploadPrefix)) candidateUrls.add(u);
+      }
+
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(inventoryMovements)
+          .where(
+            and(
+              eq(inventoryMovements.shopId, shopId),
+              eq(inventoryMovements.productId, productId),
+              eq(inventoryMovements.movementType, 'initial_stock')
+            )
+          );
+        await tx.delete(products).where(and(eq(products.id, productId), eq(products.shopId, shopId)));
+      });
+
+      // Clean up orphaned local uploaded files only if no remaining record references them
+      if (candidateUrls.size > 0) {
+        const [remProds, remImgs, remModels, remAssets] = await Promise.all([
+          db.select({ url: products.primaryImageUrl }).from(products).where(eq(products.shopId, shopId)),
+          db.select({ url: productImages.url }).from(productImages).where(eq(productImages.shopId, shopId)),
+          db.select({ url640: runwayModels.image640Url, url1080: runwayModels.image1080Url }).from(runwayModels).where(eq(runwayModels.shopId, shopId)),
+          db.select({ assetUrl: garmentRenderAssets.assetUrl, secondaryUrl: garmentRenderAssets.secondaryUrl }).from(garmentRenderAssets).where(eq(garmentRenderAssets.shopId, shopId))
+        ]);
+        const stillUsed = new Set<string>([
+          ...remProds.map((r) => r.url),
+          ...remImgs.map((r) => r.url),
+          ...remModels.flatMap((r) => [r.url640, r.url1080]),
+          ...remAssets.flatMap((r) => [r.assetUrl, r.secondaryUrl])
+        ]);
+        const shopUploadDir = path.resolve(UPLOADS_ROOT, 'shops', String(shopId));
+        for (const u of candidateUrls) {
+          if (stillUsed.has(u)) continue;
+          const relName = u.slice(uploadPrefix.length);
+          const filePath = path.resolve(shopUploadDir, relName);
+          if (filePath.startsWith(shopUploadDir + path.sep) && fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+          }
+        }
+      }
+
+      res.json({ ok: true, archived: false, deletedId: productId });
     } catch (err) {
       console.error('Owner delete product error:', err);
       res.status(500).json({ error: 'Failed to delete or archive product.' });
@@ -1787,11 +2057,31 @@ export function createOwnerRouter(): express.Router {
       const img = sanitizePublicAssetUrl(
         typeof body['imageUrl'] === 'string' ? body['imageUrl'] : ''
       );
+      const originalImg = sanitizePublicAssetUrl(
+        typeof body['originalImageUrl'] === 'string' ? body['originalImageUrl'] : ''
+      );
+      const cutoutImg = sanitizePublicAssetUrl(
+        typeof body['cutoutImageUrl'] === 'string' ? body['cutoutImageUrl'] : ''
+      );
+      const requestedMode = body['activeImageMode'] === 'cutout' ? 'cutout' : 'original';
 
       if (!name || !img) {
         res.status(400).json({ error: 'Model look name and valid image URL are required.' });
         return;
       }
+
+      const resolvedOriginalUrl = originalImg || (requestedMode === 'original' ? img : '');
+      const resolvedCutoutUrl = cutoutImg || (requestedMode === 'cutout' ? img : '');
+      const activeMode =
+        requestedMode === 'cutout' && resolvedCutoutUrl
+          ? 'cutout'
+          : resolvedOriginalUrl
+          ? 'original'
+          : requestedMode;
+      const activeUrl =
+        activeMode === 'cutout' && resolvedCutoutUrl
+          ? resolvedCutoutUrl
+          : resolvedOriginalUrl || img;
 
       const existingModels = await db
         .select({ modelIndex: runwayModels.modelIndex })
@@ -1809,8 +2099,11 @@ export function createOwnerRouter(): express.Router {
           name,
           subtitle: subtitle || `Model ${String(nextIdx + 1).padStart(2, '0')}`,
           description,
-          image640Url: img,
-          image1080Url: img,
+          image640Url: activeUrl,
+          image1080Url: activeUrl,
+          originalImageUrl: resolvedOriginalUrl,
+          cutoutImageUrl: resolvedCutoutUrl,
+          activeImageMode: activeMode,
           isActive: true
         })
         .returning();
@@ -1819,6 +2112,163 @@ export function createOwnerRouter(): express.Router {
     } catch (err) {
       console.error('Create runway model error:', err);
       res.status(500).json({ error: 'Failed to add runway model.' });
+    }
+  });
+
+  router.patch('/runway/models/:modelId', async (req: AuthedRequest, res: Response) => {
+    try {
+      const shopId = req.owner!.shopId;
+      const modelId = parseIntId(req.params['modelId']);
+      if (!modelId) {
+        res.status(400).json({ error: 'Invalid runway model ID.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(runwayModels)
+        .where(and(eq(runwayModels.id, modelId), eq(runwayModels.shopId, shopId)))
+        .limit(1);
+
+      if (!existing) {
+        res.status(404).json({ error: 'Runway model not found in your store.' });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const nextMode = body['activeImageMode'] === 'cutout' ? 'cutout' : body['activeImageMode'] === 'original' ? 'original' : null;
+      const nextCutout = typeof body['cutoutImageUrl'] === 'string' ? sanitizePublicAssetUrl(body['cutoutImageUrl']) : '';
+
+      const updatedCutoutUrl = nextCutout || existing.cutoutImageUrl;
+      const updatedOriginalUrl = existing.originalImageUrl || existing.image1080Url;
+
+      let targetMode = existing.activeImageMode === 'cutout' ? 'cutout' : 'original';
+      if (nextMode === 'original') {
+        if (!updatedOriginalUrl) {
+          res.status(400).json({ error: 'No original image is stored for this runway model.' });
+          return;
+        }
+        targetMode = 'original';
+      } else if (nextMode === 'cutout') {
+        if (!updatedCutoutUrl) {
+          res.status(400).json({ error: 'No transparent cutout image is stored for this runway model.' });
+          return;
+        }
+        targetMode = 'cutout';
+      } else if (nextCutout) {
+        targetMode = 'cutout';
+      }
+
+      const activeUrl =
+        targetMode === 'cutout' && updatedCutoutUrl
+          ? updatedCutoutUrl
+          : updatedOriginalUrl || existing.image1080Url;
+
+      const [updated] = await db
+        .update(runwayModels)
+        .set({
+          image640Url: activeUrl,
+          image1080Url: activeUrl,
+          originalImageUrl: updatedOriginalUrl,
+          cutoutImageUrl: updatedCutoutUrl,
+          activeImageMode: targetMode
+        })
+        .where(and(eq(runwayModels.id, modelId), eq(runwayModels.shopId, shopId)))
+        .returning();
+
+      res.json({ ok: true, model: updated });
+    } catch (err) {
+      console.error('Update runway model image mode error:', err);
+      res.status(500).json({ error: 'Failed to update runway model.' });
+    }
+  });
+
+  router.delete('/runway/models/:modelId', async (req: AuthedRequest, res: Response) => {
+    try {
+      const shopId = req.owner!.shopId;
+      const modelId = parseIntId(req.params['modelId']);
+      if (!modelId) {
+        res.status(400).json({ error: 'Invalid runway model ID.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(runwayModels)
+        .where(and(eq(runwayModels.id, modelId), eq(runwayModels.shopId, shopId)))
+        .limit(1);
+
+      if (!existing) {
+        res.status(404).json({ error: 'Runway model not found in your store.' });
+        return;
+      }
+
+      const modelAssets = await db
+        .select({
+          assetUrl: garmentRenderAssets.assetUrl,
+          secondaryUrl: garmentRenderAssets.secondaryUrl
+        })
+        .from(garmentRenderAssets)
+        .where(and(eq(garmentRenderAssets.shopId, shopId), eq(garmentRenderAssets.runwayModelId, modelId)));
+
+      const uploadPrefix = `/uploads/shops/${shopId}/`;
+      const candidateUrls = new Set<string>();
+      for (const u of [
+        existing.image640Url,
+        existing.image1080Url,
+        existing.originalImageUrl,
+        existing.cutoutImageUrl,
+        ...modelAssets.flatMap((a) => [a.assetUrl, a.secondaryUrl])
+      ]) {
+        if (u && u.startsWith(uploadPrefix)) candidateUrls.add(u);
+      }
+
+      await db
+        .delete(runwayModels)
+        .where(and(eq(runwayModels.id, modelId), eq(runwayModels.shopId, shopId)));
+
+      if (candidateUrls.size > 0) {
+        const [remProds, remImgs, remModels, remAssets] = await Promise.all([
+          db.select({ url: products.primaryImageUrl }).from(products).where(eq(products.shopId, shopId)),
+          db.select({ url: productImages.url }).from(productImages).where(eq(productImages.shopId, shopId)),
+          db
+            .select({
+              url640: runwayModels.image640Url,
+              url1080: runwayModels.image1080Url,
+              orig: runwayModels.originalImageUrl,
+              cutout: runwayModels.cutoutImageUrl
+            })
+            .from(runwayModels)
+            .where(eq(runwayModels.shopId, shopId)),
+          db
+            .select({ assetUrl: garmentRenderAssets.assetUrl, secondaryUrl: garmentRenderAssets.secondaryUrl })
+            .from(garmentRenderAssets)
+            .where(eq(garmentRenderAssets.shopId, shopId))
+        ]);
+        const stillUsed = new Set<string>([
+          ...remProds.map((r) => r.url),
+          ...remImgs.map((r) => r.url),
+          ...remModels.flatMap((r) => [r.url640, r.url1080, r.orig, r.cutout]),
+          ...remAssets.flatMap((r) => [r.assetUrl, r.secondaryUrl])
+        ]);
+        const shopUploadDir = path.resolve(UPLOADS_ROOT, 'shops', String(shopId));
+        const unusedUrls: string[] = [];
+        for (const u of candidateUrls) {
+          if (stillUsed.has(u)) continue;
+          unusedUrls.push(u);
+          const relName = u.slice(uploadPrefix.length);
+          const filePath = path.resolve(shopUploadDir, relName);
+          if (filePath.startsWith(shopUploadDir + path.sep) && fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+          }
+        }
+        await deletePersistedMediaByUrls(unusedUrls);
+      }
+
+      res.json({ ok: true, deletedModelId: modelId });
+    } catch (err) {
+      console.error('Delete runway model error:', err);
+      res.status(500).json({ error: 'Failed to delete runway model.' });
     }
   });
 
@@ -1897,12 +2347,17 @@ export function createOwnerRouter(): express.Router {
       const body = (req.body || {}) as Record<string, unknown>;
       const productId = parseIntId(body['productId']);
       const runwayModelId = parseIntId(body['runwayModelId']);
-      const colorName = typeof body['colorName'] === 'string' ? body['colorName'].trim().slice(0, 40) : '';
-      const assetType = ['on_model_photo', 'garment_flat', 'ai_preview', '3d_glb'].includes(
-        String(body['assetType'])
-      )
-        ? String(body['assetType'])
-        : 'on_model_photo';
+      const variantId = parseIntId(body['variantId']);
+      const rawType = String(body['assetType'] || '').trim();
+      const allowedTypes = ['on_model_photo', 'ai_preview', 'garment_flat'];
+      if (!allowedTypes.includes(rawType)) {
+        res.status(400).json({
+          error: 'Display mode must be Image on Model (on_model_photo), Smart Display (ai_preview), or Clothing Image Only (garment_flat).'
+        });
+        return;
+      }
+      const assetType = rawType;
+      let colorName = typeof body['colorName'] === 'string' ? body['colorName'].trim().slice(0, 40) : '';
       const assetUrl = sanitizePublicAssetUrl(
         typeof body['assetUrl'] === 'string' ? body['assetUrl'] : ''
       );
@@ -1917,7 +2372,7 @@ export function createOwnerRouter(): express.Router {
       }
 
       const [ownedProd] = await db
-        .select({ id: products.id, slug: products.slug })
+        .select({ id: products.id, slug: products.slug, primaryImageUrl: products.primaryImageUrl })
         .from(products)
         .where(and(eq(products.id, productId), eq(products.shopId, shopId)))
         .limit(1);
@@ -1925,6 +2380,25 @@ export function createOwnerRouter(): express.Router {
       if (!ownedProd) {
         res.status(404).json({ error: 'Product not found in your store.' });
         return;
+      }
+
+      if (variantId) {
+        const [ownedVar] = await db
+          .select({ id: productVariants.id, colorName: productVariants.colorName })
+          .from(productVariants)
+          .where(
+            and(
+              eq(productVariants.id, variantId),
+              eq(productVariants.productId, productId),
+              eq(productVariants.shopId, shopId)
+            )
+          )
+          .limit(1);
+        if (!ownedVar) {
+          res.status(404).json({ error: 'Product variant not found in your store.' });
+          return;
+        }
+        if (!colorName) colorName = ownedVar.colorName;
       }
 
       if (runwayModelId) {
@@ -1945,10 +2419,11 @@ export function createOwnerRouter(): express.Router {
           shopId,
           productId,
           runwayModelId: runwayModelId || null,
+          variantId: variantId || null,
           colorName,
           assetType,
           assetUrl,
-          secondaryUrl,
+          secondaryUrl: secondaryUrl || ownedProd.primaryImageUrl,
           caption,
           visibleProductSlugsJson: JSON.stringify([ownedProd.slug]),
           status: 'ready'
@@ -1959,6 +2434,178 @@ export function createOwnerRouter(): express.Router {
     } catch (err) {
       console.error('Create render asset error:', err);
       res.status(500).json({ error: 'Failed to save virtual fashion render asset.' });
+    }
+  });
+
+  router.delete('/runway/assets/:assetId', async (req: AuthedRequest, res: Response) => {
+    try {
+      const shopId = req.owner!.shopId;
+      const assetId = parseIntId(req.params['assetId']);
+      if (!assetId) {
+        res.status(400).json({ error: 'Invalid display asset ID.' });
+        return;
+      }
+
+      const deleted = await db
+        .delete(garmentRenderAssets)
+        .where(and(eq(garmentRenderAssets.id, assetId), eq(garmentRenderAssets.shopId, shopId)))
+        .returning({ id: garmentRenderAssets.id });
+
+      if (deleted.length === 0) {
+        res.status(404).json({ error: 'Display asset not found in your store.' });
+        return;
+      }
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete render asset error:', err);
+      res.status(500).json({ error: 'Failed to delete display asset.' });
+    }
+  });
+
+  router.post('/runway/try-on', async (req: AuthedRequest, res: Response) => {
+    try {
+      const shopId = req.owner!.shopId;
+      const body = (req.body || {}) as Record<string, unknown>;
+      const productId = parseIntId(body['productId']);
+      const runwayModelId = parseIntId(body['runwayModelId']);
+      const variantId = parseIntId(body['variantId']);
+      const saveAsset = body['saveAsset'] !== false;
+      let colorName = typeof body['colorName'] === 'string' ? body['colorName'].trim().slice(0, 40) : '';
+      const requestedGarmentUrl = sanitizePublicAssetUrl(
+        typeof body['garmentImageUrl'] === 'string' ? body['garmentImageUrl'] : ''
+      );
+      const captionInput = typeof body['caption'] === 'string' ? body['caption'].trim().slice(0, 160) : '';
+
+      if (!productId || !runwayModelId) {
+        res.status(400).json({ error: 'Both a product and a runway model must be selected for AI Virtual Try-On.' });
+        return;
+      }
+
+      const [ownedProd] = await db
+        .select()
+        .from(products)
+        .where(and(eq(products.id, productId), eq(products.shopId, shopId)))
+        .limit(1);
+
+      if (!ownedProd) {
+        res.status(404).json({ error: 'Product not found in your store.' });
+        return;
+      }
+
+      const [ownedModel] = await db
+        .select()
+        .from(runwayModels)
+        .where(and(eq(runwayModels.id, runwayModelId), eq(runwayModels.shopId, shopId)))
+        .limit(1);
+
+      if (!ownedModel) {
+        res.status(404).json({ error: 'Runway model not found in your store.' });
+        return;
+      }
+
+      let validVariantId: number | null = null;
+      if (variantId) {
+        const [ownedVar] = await db
+          .select({ id: productVariants.id, colorName: productVariants.colorName })
+          .from(productVariants)
+          .where(
+            and(
+              eq(productVariants.id, variantId),
+              eq(productVariants.productId, productId),
+              eq(productVariants.shopId, shopId)
+            )
+          )
+          .limit(1);
+        if (!ownedVar) {
+          res.status(404).json({ error: 'Selected variant not found in your store.' });
+          return;
+        }
+        validVariantId = ownedVar.id;
+        if (!colorName) colorName = ownedVar.colorName;
+      }
+
+      let garmentImageUrl = requestedGarmentUrl;
+      if (!garmentImageUrl && validVariantId) {
+        const [varImg] = await db
+          .select({ url: productImages.url })
+          .from(productImages)
+          .where(
+            and(
+              eq(productImages.shopId, shopId),
+              eq(productImages.productId, productId),
+              eq(productImages.variantId, validVariantId)
+            )
+          )
+          .orderBy(asc(productImages.sortOrder))
+          .limit(1);
+        if (varImg?.url) garmentImageUrl = varImg.url;
+      }
+      if (!garmentImageUrl && colorName) {
+        const prodImgs = await db
+          .select({ url: productImages.url, colorName: productImages.colorName })
+          .from(productImages)
+          .where(and(eq(productImages.shopId, shopId), eq(productImages.productId, productId)))
+          .orderBy(asc(productImages.sortOrder));
+        const colorMatch = prodImgs.find(
+          (im) => im.colorName.trim().toLowerCase() === colorName.toLowerCase()
+        );
+        if (colorMatch?.url) garmentImageUrl = colorMatch.url;
+      }
+      if (!garmentImageUrl) {
+        garmentImageUrl = ownedProd.primaryImageUrl;
+      }
+
+      const modelImageUrl = ownedModel.image1080Url || ownedModel.image640Url;
+      const result = await generateVirtualTryOnPreview({
+        shopId,
+        modelImageUrl,
+        garmentImageUrl,
+        productName: ownedProd.name,
+        categorySlug: ownedProd.categorySlug,
+        colorName,
+        modelName: ownedModel.name
+      });
+
+      const finalCaption =
+        captionInput ||
+        `Model ${ownedModel.code} wearing ${ownedProd.name}${colorName ? ` (${colorName})` : ''}`.slice(0, 160);
+
+      let savedAsset = null;
+      if (saveAsset) {
+        const [inserted] = await db
+          .insert(garmentRenderAssets)
+          .values({
+            shopId,
+            productId,
+            runwayModelId,
+            variantId: validVariantId,
+            colorName,
+            assetType: 'on_model_photo',
+            assetUrl: result.url,
+            secondaryUrl: garmentImageUrl,
+            caption: finalCaption,
+            visibleProductSlugsJson: JSON.stringify([ownedProd.slug]),
+            status: 'ready'
+          })
+          .returning();
+        savedAsset = inserted;
+      }
+
+      res.status(201).json({
+        ok: true,
+        previewUrl: result.url,
+        garmentImageUrl,
+        modelUsed: result.modelUsed,
+        asset: savedAsset
+      });
+    } catch (err) {
+      if (err instanceof VirtualTryOnError) {
+        res.status(err.status).json({ code: err.code, error: err.message });
+        return;
+      }
+      console.error('AI Virtual Try-On route error:', err);
+      res.status(500).json({ error: 'AI Virtual Try-On failed unexpectedly.' });
     }
   });
 

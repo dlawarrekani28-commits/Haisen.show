@@ -163,6 +163,9 @@ export const productImages = pgTable(
     productId: integer('product_id')
       .references(() => products.id, { onDelete: 'cascade' })
       .notNull(),
+    variantId: integer('variant_id').references(() => productVariants.id, {
+      onDelete: 'set null'
+    }),
     url: text('url').notNull(),
     colorName: text('color_name').notNull().default(''),
     altText: text('alt_text').notNull().default(''),
@@ -234,6 +237,9 @@ export const runwayModels = pgTable(
     description: text('description').notNull().default(''),
     image640Url: text('image_640_url').notNull(),
     image1080Url: text('image_1080_url').notNull(),
+    originalImageUrl: text('original_image_url').notNull().default(''),
+    cutoutImageUrl: text('cutout_image_url').notNull().default(''),
+    activeImageMode: text('active_image_mode').notNull().default('original'),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at').notNull().defaultNow()
   },
@@ -278,6 +284,9 @@ export const garmentRenderAssets = pgTable(
       .notNull(),
     runwayModelId: integer('runway_model_id').references(() => runwayModels.id, {
       onDelete: 'cascade'
+    }),
+    variantId: integer('variant_id').references(() => productVariants.id, {
+      onDelete: 'set null'
     }),
     colorName: text('color_name').notNull().default(''),
     assetType: text('asset_type').notNull().default('on_model_photo'),
@@ -835,3 +844,24 @@ export const platformAuditLogs = pgTable('platform_audit_logs', {
   detailsJson: text('details_json').notNull().default('{}'),
   createdAt: timestamp('created_at').notNull().defaultNow()
 });
+
+// ============================================================================
+// 18. PERSISTED UPLOADED MEDIA (SURVIVES CONTAINER/DISK RESTARTS)
+// ============================================================================
+export const uploadedMedia = pgTable(
+  'uploaded_media',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    urlPath: text('url_path').notNull(),
+    mimeType: text('mime_type').notNull(),
+    dataBase64: text('data_base64').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow()
+  },
+  (t) => [
+    uniqueIndex('uq_uploaded_media_url').on(t.urlPath),
+    index('idx_uploaded_media_shop').on(t.shopId)
+  ]
+);
